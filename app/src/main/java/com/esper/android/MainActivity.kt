@@ -122,15 +122,45 @@ class MainActivity : ComponentActivity() {
                 val activeWsId = activeWorkspace?.id ?: ""
                 val notebooks by db.dao().observeNotebooksForWorkspace(activeWsId).collectAsState(initial = emptyList())
                 val allDetails by db.dao().observeNotebooksWithDetailsForWorkspace(activeWsId).collectAsState(initial = emptyList())
+                // Tabs, recents and book lookups must span every workspace, not
+                // just the one that is currently active.
+                val allNotebooks by db.dao().observeAllNotebooks().collectAsState(initial = emptyList())
+                val validWorkspaceIds = remember(workspaces) { workspaces.map { it.id }.toSet() }
 
                 suspend fun rescanCurrentWorkspace() {
                     withContext(Dispatchers.IO) {
-                        val currentWs = vaultManager.getActiveWorkspace()
-                        activeWorkspace = currentWs
-                        if (currentWs != null) {
-                            vaultManager.syncWorkspaceToLocalDatabase()
+                        vaultManager.getActiveWorkspace()
+                        vaultManager.syncWorkspaceToLocalDatabase()
+                        activeWorkspace = vaultManager.getActiveWorkspace()
+                    }
+                    val validIds = withContext(Dispatchers.IO) {
+                        db.dao().getAllWorkspaces().map { it.id }.toSet()
+                    }
+                    openTabItems = openTabItems.filter { it.notebook.workspaceId in validIds }
+                    recentPageItems = recentPageItems.filter { it.notebook.workspaceId in validIds }
+                    val currentId = activeNotebookId
+                    if (currentId != null) {
+                        val exists = withContext(Dispatchers.IO) {
+                            db.dao().getNotebookById(currentId) != null
+                        }
+                        if (!exists) {
+                            activeNotebookId = null
+                            if (screenStack.lastOrNull() == ActiveScreen.WORKSPACE) {
+                                screenStack = listOf(ActiveScreen.BOOKSHELF)
+                            }
                         }
                     }
+                }
+
+                val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                DisposableEffect(lifecycleOwner) {
+                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            coroutineScope.launch { rescanCurrentWorkspace() }
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
                 }
 
                 LaunchedEffect(Unit) {
@@ -163,79 +193,142 @@ class MainActivity : ComponentActivity() {
                     popScreen()
                 }
 
-                val resolvedTabs = remember(openTabItems, notebooks) {
+                val resolvedTabs = remember(openTabItems, allNotebooks, validWorkspaceIds) {
                     openTabItems.filter { item ->
-                        notebooks.isEmpty() || notebooks.any { it.id == item.notebook.id }
+                        val nb = allNotebooks.find { it.id == item.notebook.id } ?: item.notebook
+                        nb.workspaceId in validWorkspaceIds &&
+                            (allNotebooks.isEmpty() || allNotebooks.any { it.id == item.notebook.id })
                     }.map { item ->
-                        val nb = notebooks.find { it.id == item.notebook.id } ?: item.notebook
+                        val nb = allNotebooks.find { it.id == item.notebook.id } ?: item.notebook
                         item.copy(notebook = nb)
                     }
                 }
 
-                val resolvedRecent = remember(recentPageItems, notebooks) {
+                val resolvedRecent = remember(recentPageItems, allNotebooks, validWorkspaceIds) {
                     recentPageItems.filter { item ->
-                        notebooks.isEmpty() || notebooks.any { it.id == item.notebook.id }
+                        val nb = allNotebooks.find { it.id == item.notebook.id } ?: item.notebook
+                        nb.workspaceId in validWorkspaceIds &&
+                            (allNotebooks.isEmpty() || allNotebooks.any { it.id == item.notebook.id })
                     }.map { item ->
-                        val nb = notebooks.find { it.id == item.notebook.id } ?: item.notebook
+                        val nb = allNotebooks.find { it.id == item.notebook.id } ?: item.notebook
                         item.copy(notebook = nb)
                     }
                 }
 
                 fun selectTab(docId: String, pageIndex: Int) {
-                    val details = allDetails.find { it.notebook.id == docId }
-                    val pages = details?.pages?.sortedWith(compareBy({ it.position }, { it.id })) ?: emptyList()
-                    val safeIndex = pageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
-                    val page = pages.getOrNull(safeIndex)
-                    val now = System.currentTimeMillis()
-                    activeNotebookId = docId
-                    activePageIndex = safeIndex
-                    openTabItems = openTabItems.map { item ->
-                        if (item.notebook.id == docId) {
-                            item.copy(
-                                pageNumber = safeIndex + 1,
-                                pageId = page?.id ?: item.pageId,
-                                lastOpenedAt = now
-                            )
-                        } else item
-                    }.let {
-                        if (it.any { t -> t.notebook.id == docId }) it
-                        else {
-                            val nb = notebooks.find { n -> n.id == docId } ?: details?.notebook
-                            if (nb != null) {
-                                it + TabItemData(
-                                    notebook = nb,
+                    coroutineScope.launch {
+                        val cachedTab = openTabItems.find { it.notebook.id == docId }
+                        var details = allDetails.find { it.notebook.id == docId }
+                            ?: withContext(Dispatchers.IO) { db.dao().getNotebookDetails(docId) }
+                        val targetWorkspaceId = details?.notebook?.workspaceId
+                            ?: cachedTab?.notebook?.workspaceId
+
+                        // Tabs may point at a book from another workspace. Switch
+                        // the active workspace first so disk operations resolve
+                        // against the correct folder.
+                        if (targetWorkspaceId != null && targetWorkspaceId != activeWorkspace?.id) {
+                            val switchedWs = withContext(Dispatchers.IO) {
+                                vaultManager.setActiveWorkspace(targetWorkspaceId)
+                                val ws = vaultManager.getActiveWorkspace()
+                                if (ws != null && ws.id == targetWorkspaceId) {
+                                    vaultManager.syncWorkspaceToLocalDatabase()
+                                }
+                                ws
+                            }
+                            activeWorkspace = switchedWs
+                            details = withContext(Dispatchers.IO) { db.dao().getNotebookDetails(docId) }
+                        }
+
+                        val chapters = details?.pages
+                            ?.filter { it.parentId == null }
+                            ?.sortedWith(compareBy({ it.position }, { it.id }))
+                            ?: emptyList()
+                        val safeIndex = pageIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
+                        val page = chapters.getOrNull(safeIndex)
+                        val now = System.currentTimeMillis()
+
+                        activeNotebookId = docId
+                        activePageIndex = safeIndex
+                        openTabItems = openTabItems.map { item ->
+                            if (item.notebook.id == docId) {
+                                item.copy(
+                                    notebook = details?.notebook ?: item.notebook,
                                     pageNumber = safeIndex + 1,
-                                    pageId = page?.id,
+                                    pageId = page?.id ?: item.pageId,
                                     lastOpenedAt = now
                                 )
-                            } else it
+                            } else item
+                        }.let {
+                            if (it.any { t -> t.notebook.id == docId }) it
+                            else {
+                                val nb = details?.notebook
+                                    ?: allNotebooks.find { n -> n.id == docId }
+                                if (nb != null) {
+                                    it + TabItemData(
+                                        notebook = nb,
+                                        pageNumber = safeIndex + 1,
+                                        pageId = page?.id,
+                                        lastOpenedAt = now
+                                    )
+                                } else it
+                            }
                         }
+                        navigateTo(ActiveScreen.WORKSPACE)
                     }
-                    navigateTo(ActiveScreen.WORKSPACE)
                 }
 
                 fun openBookDirect(id: String) {
-                    val now = System.currentTimeMillis()
-                    val existing = openTabItems.find { it.notebook.id == id }
-                    if (existing == null) {
-                        notebooks.find { it.id == id }?.let { nb ->
+                    coroutineScope.launch {
+                        val details = allDetails.find { it.notebook.id == id }
+                            ?: withContext(Dispatchers.IO) { db.dao().getNotebookDetails(id) }
+                        val nb = details?.notebook
+                            ?: allNotebooks.find { it.id == id }
+                            ?: notebooks.find { it.id == id }
+                            ?: return@launch
+
+                        if (nb.workspaceId != activeWorkspace?.id) {
+                            activeWorkspace = withContext(Dispatchers.IO) {
+                                vaultManager.setActiveWorkspace(nb.workspaceId)
+                                vaultManager.getActiveWorkspace()
+                            }
+                        }
+
+                        val chapters = details?.pages
+                            ?.filter { it.parentId == null }
+                            ?.sortedWith(compareBy({ it.position }, { it.id }))
+                            ?: emptyList()
+                        val lastChapterIndex = (chapters.size - 1).coerceAtLeast(0)
+                        val lastChapter = chapters.getOrNull(lastChapterIndex)
+
+                        val now = System.currentTimeMillis()
+                        val existing = openTabItems.find { it.notebook.id == id }
+                        if (existing == null) {
                             openTabItems = openTabItems + TabItemData(
                                 notebook = nb,
-                                pageNumber = 1,
-                                pageId = null,
+                                pageNumber = lastChapterIndex + 1,
+                                pageId = lastChapter?.id,
                                 lastOpenedAt = now
                             )
+                            activeNotebookId = id
+                            activePageIndex = lastChapterIndex
+                        } else {
+                            val safeIndex = (existing.pageNumber - 1).coerceIn(0, lastChapterIndex)
+                            val currentChapter = chapters.getOrNull(safeIndex)
+                            openTabItems = openTabItems.map {
+                                if (it.notebook.id == id) {
+                                    it.copy(
+                                        notebook = nb,
+                                        pageNumber = safeIndex + 1,
+                                        pageId = currentChapter?.id ?: it.pageId,
+                                        lastOpenedAt = now
+                                    )
+                                } else it
+                            }
+                            activeNotebookId = id
+                            activePageIndex = safeIndex
                         }
-                        activeNotebookId = id
-                        activePageIndex = 0
-                    } else {
-                        openTabItems = openTabItems.map {
-                            if (it.notebook.id == id) it.copy(lastOpenedAt = now) else it
-                        }
-                        activeNotebookId = id
-                        activePageIndex = (existing.pageNumber - 1).coerceAtLeast(0)
+                        navigateTo(ActiveScreen.WORKSPACE)
                     }
-                    navigateTo(ActiveScreen.WORKSPACE)
                 }
 
                 suspend fun persistQuestions(bookId: String) {
@@ -290,9 +383,14 @@ class MainActivity : ComponentActivity() {
                             openTabItems = remaining
                             if (activeNotebookId == closedId) {
                                 val next = remaining.lastOrNull()
-                                activeNotebookId = next?.notebook?.id
-                                activePageIndex = (next?.pageNumber ?: 1) - 1
-                                if (activeNotebookId == null) navigateTo(ActiveScreen.BOOKSHELF)
+                                if (next != null) {
+                                    // selectTab also switches workspace if the
+                                    // next tab belongs to another one.
+                                    selectTab(next.notebook.id, (next.pageNumber - 1).coerceAtLeast(0))
+                                } else {
+                                    activeNotebookId = null
+                                    navigateTo(ActiveScreen.BOOKSHELF)
+                                }
                             }
                         },
                         onCloseAllTabs = {
@@ -466,7 +564,9 @@ class MainActivity : ComponentActivity() {
                                 .collectAsState(initial = null)
                             key(workspaceBookId) {
                                 details?.let { book ->
-                                    val sortedPages = book.pages.sortedWith(compareBy({ it.position }, { it.id }))
+                                    val sortedPages = book.pages
+                                        .filter { it.parentId == null }
+                                        .sortedWith(compareBy({ it.position }, { it.id }))
                                     WorkspaceScreen(
                                         notebookTitle = book.notebook.title,
                                         pages = book.pages,
@@ -525,6 +625,7 @@ onCreateSubpage = { subTitle ->
                                                 vaultManager.deleteChapter(book.notebook.id, pageId)
                                                 db.dao().deletePageAndChildren(book.notebook.id, pageId)
                                                 val remaining = db.dao().getPagesForNotebook(book.notebook.id)
+                                                    .filter { it.parentId == null }
                                                 if (activePageIndex >= remaining.size) {
                                                     activePageIndex = (remaining.size - 1).coerceAtLeast(0)
                                                 }
@@ -661,6 +762,17 @@ onCreateSubpage = { subTitle ->
                             onCloseWorkspace = { wsId ->
                                 coroutineScope.launch {
                                     vaultManager.removeWorkspace(wsId)
+                                    openTabItems = openTabItems.filter { it.notebook.workspaceId != wsId }
+                                    recentPageItems = recentPageItems.filter { it.notebook.workspaceId != wsId }
+                                    val activeId = activeNotebookId
+                                    if (activeId != null &&
+                                        allNotebooks.find { it.id == activeId }?.workspaceId == wsId
+                                    ) {
+                                        activeNotebookId = null
+                                        if (screenStack.lastOrNull() == ActiveScreen.WORKSPACE) {
+                                            screenStack = listOf(ActiveScreen.BOOKSHELF)
+                                        }
+                                    }
                                     rescanCurrentWorkspace()
                                 }
                             },

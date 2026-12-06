@@ -216,7 +216,7 @@ class VaultManager(
         }
 
         if (deleteIds.isNotEmpty()) {
-            deleteIds.forEach { db.dao().deleteWorkspace(it) }
+            deleteIds.forEach { db.dao().deleteWorkspaceCascade(it) }
             val activeId = prefs.getString(KEY_ACTIVE_WORKSPACE_ID, null)
             if (activeId != null && activeId in deleteIds) {
                 prefs.edit().putString(KEY_ACTIVE_WORKSPACE_ID, keptIdForDeleted[activeId]).apply()
@@ -224,11 +224,76 @@ class VaultManager(
         }
     }
 
+    /**
+     * Returns true when the workspace folder behind [ws] still exists on disk.
+     * Uses direct filesystem access when the resolved path is reachable,
+     * otherwise falls back to the SAF DocumentFile API.
+     */
+    private fun workspaceExistsOnDisk(ws: WorkspaceEntity): Boolean {
+        val uriStr = ws.treeUriString
+        if (uriStr.isNullOrBlank()) return false
+
+        val displayPath = WorkspacePathHelper.getDisplayPath(uriStr)
+        if (displayPath.isNotBlank() && (displayPath.startsWith("/") || displayPath.startsWith("file:"))) {
+            try {
+                val cleanPath = displayPath.removePrefix("file://")
+                val f = File(cleanPath)
+                if (f.exists() && f.isDirectory) return true
+                // Only trust a negative direct-filesystem result for local
+                // providers; other SAF providers (e.g. cloud drives) can have
+                // synthetic paths that do not exist on the local filesystem.
+                val uri = Uri.parse(uriStr)
+                val isLocalProvider = uri.scheme == "file" ||
+                    uri.authority == "com.android.externalstorage.documents"
+                val hasDirectAccess = isLocalProvider && (
+                    uri.scheme == "file" ||
+                        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) ||
+                        (f.parentFile?.let { it.exists() && it.canRead() } == true)
+                    )
+                if (hasDirectAccess) return false
+            } catch (_: Exception) {}
+        }
+
+        return try {
+            val uri = Uri.parse(uriStr)
+            val doc = if (DocumentsContract.isTreeUri(uri)) {
+                DocumentFile.fromTreeUri(context, uri)
+            } else {
+                DocumentFile.fromSingleUri(context, uri)
+            }
+            doc != null && doc.exists() && doc.isDirectory
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Deletes workspaces (and their notebooks) whose folders have been removed
+     * from disk, and clears the active workspace pointer when needed. Crucially,
+     * this never recreates the missing directory.
+     */
+    private suspend fun pruneMissingWorkspaces() {
+        val all = db.dao().getAllWorkspaces()
+        val activeId = prefs.getString(KEY_ACTIVE_WORKSPACE_ID, null)
+        for (ws in all) {
+            if (!workspaceExistsOnDisk(ws)) {
+                db.dao().deleteWorkspaceCascade(ws.id)
+                if (activeId == ws.id) {
+                    prefs.edit().remove(KEY_ACTIVE_WORKSPACE_ID).apply()
+                }
+            }
+        }
+    }
+
     suspend fun getActiveWorkspace(): WorkspaceEntity? = withContext(Dispatchers.IO) {
+        // Drop workspaces whose folders no longer exist on disk before picking
+        // the active one, so deleted folders never come back into the UI.
+        pruneMissingWorkspaces()
+
         // Clean up legacy placeholder workspace without a folder uri
         db.dao().getWorkspaceById("default_local_workspace")?.let { legacy ->
             if (legacy.treeUriString == null) {
-                db.dao().deleteWorkspace(legacy.id)
+                db.dao().deleteWorkspaceCascade(legacy.id)
             }
         }
 
@@ -295,7 +360,7 @@ class VaultManager(
     }
 
     suspend fun removeWorkspace(workspaceId: String) = withContext(Dispatchers.IO) {
-        db.dao().deleteWorkspace(workspaceId)
+        db.dao().deleteWorkspaceCascade(workspaceId)
         val active = prefs.getString(KEY_ACTIVE_WORKSPACE_ID, null)
         if (active == workspaceId) {
             val remaining = db.dao().getAllWorkspaces().filter { !it.treeUriString.isNullOrBlank() }
@@ -313,9 +378,7 @@ class VaultManager(
             try {
                 val cleanPath = displayPath.removePrefix("file://")
                 val f = File(cleanPath)
-                if (!f.exists()) {
-                    f.mkdirs()
-                }
+                // Never recreate a workspace folder that was deleted on disk.
                 if (f.exists() && f.isDirectory) {
                     return@withContext Node(f.name.ifBlank { ws.name }, file = f, isDirectory = true)
                 }
@@ -527,6 +590,9 @@ class VaultManager(
         val coverNode = findChild(bookNode, fileName) ?: return null
         val bytes = readBytes(coverNode) ?: return null
         val mime = when {
+            bytes.size >= 4 && String(bytes, 0, minOf(bytes.size, 64), Charsets.UTF_8).trimStart().let {
+                it.startsWith("<svg", true) || it.startsWith("<?xml", true)
+            } -> "image/svg+xml"
             bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte() &&
                 bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte() -> "image/png"
             bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
@@ -543,6 +609,8 @@ class VaultManager(
 
     suspend fun syncWorkspaceToLocalDatabase() = withContext(Dispatchers.IO) {
         mutex.withLock {
+            // Prune workspaces whose folders were removed before scanning.
+            pruneMissingWorkspaces()
             val ws = getActiveWorkspace() ?: return@withLock
             val root = activeRoot() ?: return@withLock
 
@@ -984,12 +1052,13 @@ class VaultManager(
 
             val bookId = "book-" + UUID.randomUUID().toString().take(8)
             val now = System.currentTimeMillis()
+            val diskCover = persistCoverOnDisk(book, coverImage)
             val meta = linkedMapOf<String, Any?>(
                 "id" to bookId,
                 "title" to title,
                 "description" to description,
                 "coverPreset" to preset,
-                "coverImage" to coverImage,
+                "coverImage" to diskCover,
                 "showTitleOnCover" to true,
                 "tags" to tags.split(",").map { it.trim() }.filter { it.isNotEmpty() },
                 "isPinned" to false,
@@ -1038,6 +1107,60 @@ class VaultManager(
         }
     }
 
+    /**
+     * Decodes a data URI (base64 or utf8) or raw SVG markup into raw bytes.
+     * Returns null for remote URLs or unparseable input.
+     */
+    private fun decodeCoverBytes(value: String?): ByteArray? {
+        val trimmed = value?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        if (trimmed.startsWith("data:", ignoreCase = true)) {
+            val comma = trimmed.indexOf(',')
+            if (comma < 0) return null
+            val header = trimmed.substring(0, comma)
+            val payload = trimmed.substring(comma + 1)
+            return try {
+                if (header.contains(";base64", ignoreCase = true)) {
+                    android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
+                } else {
+                    Uri.decode(payload).toByteArray(Charsets.UTF_8)
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (trimmed.startsWith("<svg", ignoreCase = true) ||
+            trimmed.startsWith("<?xml", ignoreCase = true)
+        ) {
+            return trimmed.toByteArray(Charsets.UTF_8)
+        }
+        return null
+    }
+
+    /**
+     * Persists a cover to the shared `book.cover` file when it is binary/vector
+     * data, so book.json never carries a giant base64 blob. Remote URLs are kept
+     * as-is, and a null cover removes the on-disk image. Returns the value to
+     * store in book.json (`book.cover`, a URL, or null).
+     */
+    private fun persistCoverOnDisk(book: Node, coverImage: String?): Any? {
+        val trimmed = coverImage?.trim().orEmpty()
+        if (trimmed.isEmpty()) {
+            findChild(book, BOOK_COVER_FILE)?.let { deleteNode(it) }
+            return null
+        }
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        val bytes = decodeCoverBytes(trimmed)
+        if (bytes != null && writeBinary(book, BOOK_COVER_FILE, bytes)) {
+            return BOOK_COVER_FILE
+        }
+        return trimmed
+    }
+
     suspend fun updateBookConfig(
         notebook: NotebookEntity,
         title: String,
@@ -1054,11 +1177,12 @@ class VaultManager(
                 ?.let { readText(it) }
                 ?.let { readMetaMap(it) }
                 ?: linkedMapOf()
+            val diskCover = persistCoverOnDisk(book, coverImage)
             meta["id"] = notebook.id
             meta["title"] = title
             meta["description"] = description
             meta["coverPreset"] = preset
-            meta["coverImage"] = coverImage
+            meta["coverImage"] = diskCover
             meta["showTitleOnCover"] = showTitleOnCover
             meta["tags"] = tags.split(",").map { it.trim() }.filter { it.isNotEmpty() }
             meta["updatedAt"] = now
@@ -1163,12 +1287,13 @@ class VaultManager(
             val folderName = uniqueBookFolderName(root, imported.title)
             val book = createDirectory(root, folderName) ?: return@withLock
             val now = System.currentTimeMillis()
+            val diskCover = persistCoverOnDisk(book, imported.coverImage)
             val meta = linkedMapOf<String, Any?>(
                 "id" to imported.id,
                 "title" to imported.title,
                 "description" to imported.description,
                 "coverPreset" to imported.coverPreset,
-                "coverImage" to imported.coverImage,
+                "coverImage" to diskCover,
                 "tags" to imported.tagsCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() },
                 "isPinned" to false,
                 "showTitleOnCover" to true,

@@ -300,7 +300,9 @@ object CoverThemeEngine {
         if (found != null) return found.theme
 
         if (!coverImageUrl.isNullOrBlank()) {
-            val hash = kotlin.math.abs(coverImageUrl.hashCode())
+            // Mask the sign bit instead of abs(); abs(Int.MIN_VALUE) stays
+            // negative and would index outside basePresets.
+            val hash = coverImageUrl.hashCode() and 0x7fffffff
             val basePresets = listOf("celestial", "quantum", "solar", "midnight", "nebula", "crimson")
             val selectedId = basePresets[hash % basePresets.size]
             return PRESETS.find { it.id == selectedId }?.theme ?: PRESETS[0].theme

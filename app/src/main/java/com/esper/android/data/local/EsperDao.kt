@@ -31,6 +31,9 @@ interface EsperDao {
     @Query("DELETE FROM workspaces WHERE id = :workspaceId")
     suspend fun deleteWorkspace(workspaceId: String)
 
+    @Query("SELECT * FROM notebooks ORDER BY createdAt DESC")
+    fun observeAllNotebooks(): Flow<List<NotebookEntity>>
+
     @Query("SELECT * FROM notebooks WHERE workspaceId = :workspaceId ORDER BY createdAt DESC")
     fun observeNotebooksForWorkspace(workspaceId: String): Flow<List<NotebookEntity>>
 
@@ -130,5 +133,16 @@ interface EsperDao {
         deleteCanvasesForNotebook(notebookId)
         deleteQuestionsForNotebook(notebookId)
         deleteNotebook(notebookId)
+    }
+
+    /**
+     * Removes a workspace and every notebook that belongs to it. NotebookEntity
+     * has no foreign key on WorkspaceEntity, so this has to be done explicitly
+     * to avoid leaving orphaned books behind.
+     */
+    @Transaction
+    suspend fun deleteWorkspaceCascade(workspaceId: String) {
+        getNotebooksByWorkspace(workspaceId).forEach { deleteNotebookCascade(it.id) }
+        deleteWorkspace(workspaceId)
     }
 }

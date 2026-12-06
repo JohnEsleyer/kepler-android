@@ -69,7 +69,15 @@ fun ConfigureNotebookScreen(
     var description by remember { mutableStateOf(notebook.description) }
     var tags by remember { mutableStateOf(notebook.tagsCsv) }
     var coverPreset by remember { mutableStateOf(notebook.coverPreset) }
-    var coverImageInput by remember { mutableStateOf(notebook.coverImage ?: "") }
+    // A base64 data URI can be several MB long. Never put it inside an
+    // OutlinedTextField: Compose text layout / IME Binder IPC will crash.
+    val initialIsDataImage = notebook.coverImage?.startsWith("data:", ignoreCase = true) == true
+    var binaryCoverUri by remember(notebook.id) {
+        mutableStateOf(if (initialIsDataImage) notebook.coverImage else null)
+    }
+    var coverImageInput by remember(notebook.id) {
+        mutableStateOf(if (initialIsDataImage) "" else (notebook.coverImage ?: ""))
+    }
     var showTitleOnCover by remember { mutableStateOf(notebook.showTitleOnCover) }
     var isCopiedPrompt by remember { mutableStateOf(false) }
 
@@ -82,7 +90,9 @@ fun ConfigureNotebookScreen(
         return trimmed
     }
 
-    val sanitizedCover = remember(coverImageInput) { sanitizeCover(coverImageInput) }
+    val sanitizedCover = remember(coverImageInput, binaryCoverUri) {
+        sanitizeCover(coverImageInput) ?: binaryCoverUri
+    }
     val coverTheme = CoverThemeEngine.getTheme(coverPreset, sanitizedCover)
 
     Scaffold(
@@ -265,6 +275,7 @@ fun ConfigureNotebookScreen(
                 onPresetSelected = { presetId ->
                     coverPreset = presetId
                     coverImageInput = ""
+                    binaryCoverUri = null
                 }
             )
 
@@ -311,16 +322,37 @@ fun ConfigureNotebookScreen(
 
                     OutlinedTextField(
                         value = coverImageInput,
-                        onValueChange = { coverImageInput = it },
-                        label = { Text("Image URL or raw <svg>...</svg>") },
+                        onValueChange = { incoming ->
+                            val trimmed = incoming.trim()
+                            if (trimmed.startsWith("data:", ignoreCase = true) &&
+                                trimmed.contains(";base64,", ignoreCase = true)
+                            ) {
+                                // Keep the huge base64 blob out of the text field.
+                                binaryCoverUri = trimmed
+                                coverImageInput = ""
+                            } else {
+                                coverImageInput = incoming
+                            }
+                        },
+                        label = {
+                            val attached = binaryCoverUri
+                            if (attached != null && coverImageInput.isBlank()) {
+                                Text("Custom cover image attached (${attached.length / 1024} KB)")
+                            } else {
+                                Text("Image URL or raw <svg>...</svg>")
+                            }
+                        },
                         placeholder = { Text("https://... or <svg viewBox=\"0 0 1000 1440\"...") },
                         maxLines = 4,
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    if (coverImageInput.isNotBlank()) {
+                    if (coverImageInput.isNotBlank() || binaryCoverUri != null) {
                         TextButton(
-                            onClick = { coverImageInput = "" },
+                            onClick = {
+                                coverImageInput = ""
+                                binaryCoverUri = null
+                            },
                             contentPadding = PaddingValues(0.dp)
                         ) {
                             Text("Clear Custom Cover", color = RoseRuby, fontSize = 11.sp)
