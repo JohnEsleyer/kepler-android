@@ -58,7 +58,9 @@ data class LexicalCodeBlockNode(
     val code: String,
     val language: String = "text",
     override val lineStart: Int = 0,
-    override val lineEnd: Int = 0
+    override val lineEnd: Int = 0,
+    val indentLevel: Int = 0,
+    val indentPrefix: String = ""
 ) : LexicalBlockNode() {
     override val plainText: String get() = code
 

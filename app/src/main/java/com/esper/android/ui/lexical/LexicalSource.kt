@@ -12,6 +12,15 @@ import androidx.compose.ui.text.TextRange
  */
 object LexicalSource {
 
+    /** Insert an empty fenced code block under a list item's content column. */
+    fun attachCodeBlockToListItem(markdown: String, block: LexicalListItemNode, language: String = "python"): String {
+        val lines = markdown.split('\n').toMutableList()
+        val after = (block.lineEnd + 1).coerceIn(0, lines.size)
+        val indent = " ".repeat(block.contentColumn.coerceAtLeast(1))
+        lines.addAll(after, listOf("$indent```$language", indent, "$indent```"))
+        return lines.joinToString("\n")
+    }
+
     /** Blocks that the live editor can turn into a text field. */
     fun canEditInPlace(block: LexicalBlockNode): Boolean = when (block) {
         is LexicalParagraphNode,
@@ -74,7 +83,8 @@ object LexicalSource {
         ) return true
         if (Regex("""^\d+[.)]\s""").containsMatchIn(trimmed)) return true
         if (Regex("""^[-*+]\s+\[[ xX]\]""").containsMatchIn(trimmed)) return true
-        return INLINE_MARKDOWN_REGEX.containsMatchIn(trimmed)
+        if (INLINE_MARKDOWN_REGEX.containsMatchIn(trimmed)) return true
+        return BARE_LATEX_REGEX.containsMatchIn(trimmed)
     }
 
     /**
@@ -101,9 +111,13 @@ object LexicalSource {
             Regex("""^[-*+]\s+\[[ xX]\]""").containsMatchIn(trimmed)
     }
 
+    private val BARE_LATEX_REGEX = Regex(
+        """(?:\\(?:frac|dfrac|tfrac|sqrt|sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|log|ln|lim|sum|int|prod|vec|hat|bar|overline|text|mathrm|mathbf|mathbb|alpha|beta|gamma|delta|epsilon|theta|lambda|mu|pi|sigma|phi|psi|omega|Delta|Sigma|Omega|cdot|times|div|pm|leq|geq|neq|approx|equiv|rightarrow|Rightarrow|leftarrow|leftrightarrow|infty|partial|nabla|circ|degree)\b|\^\{?\\circ\}?|\^\{[^}\n]+\}|_\{[^}\n]+\})"""
+    )
+
     /** Inline constructs that are worth rendering even when pasted on one line. */
     private val INLINE_MARKDOWN_REGEX = Regex(
-        """(\*\*[^*]+\*\*)|(__[^_]+__)|(~~[^~]+~~)|(`[^`]+`)|(\$[^$]+\$)|(\[[^\]]+\]\([^)]+\))"""
+        """(\*\*[^*]+\*\*)|(__[^_]+__)|(~~[^~]+~~)|(`[^`]+`)|(\$[^$]+\$)|(\\\(.+?\\\))|(\\\[.+?\\\])|(\[[^\]]+\]\([^)]+\))"""
     )
 
     /**
@@ -244,9 +258,21 @@ object LexicalSource {
                 continue
             }
 
-            if (trimmed == "$$" || trimmed == "\\[") {
+            if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
+                val open = if (trimmed.startsWith("$$")) "$$" else "\\["
+                val close = if (open == "$$") "$$" else "\\]"
+                val inner = trimmed.removePrefix(open)
+                if (trimmed.length > open.length + close.length && inner.endsWith(close)) {
+                    blankBefore()
+                    out.add("$$")
+                    out.add(inner.removeSuffix(close).trim())
+                    out.add("$$")
+                    i++
+                    continue
+                }
                 blankBefore()
-                out.add(trimmed)
+                out.add("$$")
+                if (inner.isNotBlank()) out.add(inner.trimStart())
                 inMath = true
                 i++
                 continue
@@ -327,7 +353,7 @@ object LexicalSource {
                 // Keep consecutive list items, table rows and quote lines
                 // together; every other block gets air around it.
                 if (!sameFamily(out.lastOrNull(), trimmed)) blankBefore()
-                out.add(trimmed)
+                out.add(normalizeMathInLine(trimmed))
                 i++
                 continue
             }
@@ -342,19 +368,20 @@ object LexicalSource {
                 continue
             }
 
+            val normalizedLine = normalizeMathInLine(rawLine.trimStart())
             val previous = out.lastOrNull()
             if (previous != null && previous.endsWith("  ")) {
                 // Explicit Markdown hard break: stay inside the paragraph.
-                out[out.lastIndex] = previous + "\n" + rawLine.trimStart()
+                out[out.lastIndex] = previous + "\n" + normalizedLine
             } else if (previous != null &&
                 previous.isNotBlank() &&
                 !isBlockLine(previous.trim()) &&
                 canJoin(previous, trimmed)
             ) {
-                out[out.lastIndex] = previous.trimEnd() + " " + trimmed
+                out[out.lastIndex] = previous.trimEnd() + " " + normalizedLine.trim()
             } else {
                 blankBefore()
-                out.add(rawLine.trimStart())
+                out.add(normalizedLine)
             }
             i++
         }
@@ -369,10 +396,68 @@ object LexicalSource {
     private fun isHeadline(trimmed: String): Boolean {
         if (trimmed.length !in 3..60) return false
         if (trimmed.last() in ".!?:;,。！？") return false
+        if ('$' in trimmed || '\\' in trimmed) return false
         if (trimmed.split(' ').size > 8) return false
         if (trimmed.firstOrNull()?.isUpperCase() != true) return false
         if (isBlockLine(trimmed)) return false
         return true
+    }
+
+    private val DISPLAY_MATH_HINTS = Regex("""\\(?:frac|dfrac|sum|int|prod|lim|binom)\b""")
+    private val BARE_EXPR_SPAN = Regex(
+        """(?:(?:[0-9()\[\].,+\-*/=<>^_{}\s]+|\b[A-Za-z]\b\s*)*?(?:\\(?:frac|dfrac|tfrac|sqrt|sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|log|ln|lim|sum|int|prod|vec|hat|bar|overline|text|mathrm|mathbf|mathbb|alpha|beta|gamma|delta|epsilon|theta|lambda|mu|pi|sigma|phi|psi|omega|Delta|Sigma|Omega|cdot|times|div|pm|leq|geq|neq|approx|equiv|rightarrow|Rightarrow|leftarrow|leftrightarrow|infty|partial|nabla|circ|degree)\b(?:\s*\[[^\]]*\])?(?:\s*\{(?:[^{}]|\{[^{}]*\})*\})*|\^\{?\\circ\}?|\^\{[^}\n]+\}|_\{[^}\n]+\})(?:\s*[=<>+\-*/^_.,()\[\]{}0-9A-Za-z\\]+\s*)*)"""
+    )
+
+    private fun normalizeMathInLine(line: String): String {
+        // 1. Convert \( ... \) -> $ ... $ outside backticks
+        var result = replaceOutsideCodeAndMath(line) { segment ->
+            segment
+                .replace(Regex("""\\\(([^\n]+?)\\\)""")) { "\$${it.groupValues[1].trim()}\$" }
+                .replace(Regex("""\\\[([^\n]+?)\\\]""")) { "\$${it.groupValues[1].trim()}\$" }
+        }
+
+        // 2. If the whole line is a standalone bare LaTeX formula (no markdown prefix), wrap it cleanly
+        val trimmed = result.trim()
+        if (!isBlockLine(trimmed) && '$' !in trimmed && BARE_LATEX_REGEX.containsMatchIn(trimmed)) {
+            val wordLikeProse = Regex("""\b[A-Za-z]{2,}\b""").findAll(
+                trimmed.replace(Regex("""\\text\{[^}]*\}"""), " ")
+                    .replace(Regex("""\\[a-zA-Z]+"""), " ")
+            ).count()
+            if (wordLikeProse <= 1) {
+                return if (DISPLAY_MATH_HINTS.containsMatchIn(trimmed)) {
+                    "$$\n$trimmed\n$$"
+                } else {
+                    "\$$trimmed\$"
+                }
+            }
+        }
+
+        // 3. Otherwise wrap inline bare LaTeX fragments inside prose (e.g. "angle is 90^\circ")
+        result = replaceOutsideCodeAndMath(result) { segment ->
+            BARE_EXPR_SPAN.replace(segment) { m ->
+                val raw = m.value
+                val lead = raw.takeWhile { it.isWhitespace() }
+                val trail = raw.takeLastWhile { it.isWhitespace() }
+                val core = raw.trim().trimEnd('.', ',', ';', ':')
+                val punct = raw.trim().substring(core.length)
+                if (core.isEmpty() || !BARE_LATEX_REGEX.containsMatchIn(core)) raw
+                else "$lead\$$core\$$punct$trail"
+            }
+        }
+        return result
+    }
+
+    private fun replaceOutsideCodeAndMath(input: String, transform: (String) -> String): String {
+        val protected = Regex("""`[^`\n]+`|\$\$[^$\n]+\$\$|\$[^$\n]+\$""")
+        val out = StringBuilder()
+        var last = 0
+        for (m in protected.findAll(input)) {
+            if (m.range.first > last) out.append(transform(input.substring(last, m.range.first)))
+            out.append(m.value)
+            last = m.range.last + 1
+        }
+        if (last < input.length) out.append(transform(input.substring(last)))
+        return out.toString()
     }
 
     /** True when [trimmed] is the first line of an unfenced code block. */
@@ -571,7 +656,11 @@ object LexicalSource {
             return when (block) {
                 is LexicalHeadingNode -> applyHeadingMarker(block.level, text).joinToString("\n")
                 is LexicalQuoteNode -> applyQuoteMarker(text).joinToString("\n")
-                is LexicalCodeBlockNode -> "```${block.language}\n$text\n```"
+                is LexicalCodeBlockNode -> {
+                    val prefix = block.indentPrefix
+                    val body = text.split('\n').joinToString("\n") { if (it.isEmpty() || prefix.isEmpty() || it.startsWith(prefix)) it else prefix + it }
+                    "${prefix}```${block.language}\n$body\n${prefix}```"
+                }
                 is LexicalMathBlockNode -> "$$\n$text\n$$"
                 is LexicalListItemNode -> applyListMarker(block, text).joinToString("\n")
                 else -> text
@@ -604,11 +693,11 @@ object LexicalSource {
                 val closing = lines[end]
                 val closed = closing.trim().let { it.startsWith("```") || it.startsWith("~~~") }
                 if (text.trimStart().startsWith("```") || text.trimStart().startsWith("~~~")) {
-                    text.split('\n')
+                    if (block.indentPrefix.isEmpty()) text.split('\n') else text.split('\n').map { if (it.isEmpty() || it.startsWith(block.indentPrefix)) it else block.indentPrefix + it }
                 } else {
                     buildList {
                         add(opening)
-                        addAll(text.split('\n'))
+                        addAll(text.split('\n').map { if (it.isEmpty() || block.indentPrefix.isEmpty() || it.startsWith(block.indentPrefix)) it else block.indentPrefix + it })
                         if (closed) add(closing)
                     }
                 }
@@ -808,7 +897,10 @@ object LexicalSource {
             "quote" -> "> $content"
             "bullet" -> "- $content"
             "task" -> "- [ ] $content"
-            "code" -> "```\n$content\n```"
+            "code" -> if (block is LexicalListItemNode) {
+                val indent = " ".repeat(block.contentColumn.coerceAtLeast(1))
+                "${block.indentPrefix}${block.marker}${content.ifBlank { "Item" }}\n${indent}```\n$indent\n${indent}```"
+            } else "```\n$content\n```"
             "paragraph" -> content
             else -> content
         }

@@ -166,7 +166,7 @@ fun KeplerDocumentIcon(
 
 private val SLASH_CODE_REGEX = Regex("^/code(?:\\s+([a-zA-Z0-9_+#.-]+))?$")
 
-internal fun expandSlashCode(fresh: TextFieldValue): TextFieldValue? {
+internal fun expandSlashCode(fresh: TextFieldValue, indentPrefix: String = ""): TextFieldValue? {
     val text = fresh.text
     val cursorPos = fresh.selection.start
     if (cursorPos < 5) return null
@@ -176,9 +176,9 @@ internal fun expandSlashCode(fresh: TextFieldValue): TextFieldValue? {
     val language = match.groupValues.getOrNull(1)?.ifBlank { null } ?: "cpp"
     val prefix = text.substring(0, lineStart)
     val suffix = text.substring(cursorPos)
-    val insert = "```$language\n\n```\n\n"
+    val insert = "${indentPrefix}```$language\n${indentPrefix}\n${indentPrefix}```\n\n"
     val newText = prefix + insert + suffix
-    val cursorTarget = prefix.length + "```$language\n".length
+    val cursorTarget = prefix.length + "${indentPrefix}```$language\n$indentPrefix".length
     return TextFieldValue(newText, TextRange(cursorTarget))
 }
 
@@ -338,6 +338,10 @@ fun ComposeLexicalEditor(
         val match = SLASH_CODE_REGEX.matchEntire(text.trim())
         if (match != null) {
             val language = match.groupValues.getOrNull(1)?.ifBlank { null } ?: "cpp"
+            if (block is LexicalListItemNode) {
+                commitText(LexicalSource.attachCodeBlockToListItem(textState.value, block, language))
+                return
+            }
             commitText(LexicalSource.withEditableText(textState.value, block, "```$language\n\n```"))
             return
         }
@@ -366,6 +370,23 @@ fun ComposeLexicalEditor(
     }
 
     fun commitToolbarAction(action: LexicalAction) {
+        if (action is LexicalAction.AddCodeBlock && editingKey != null) {
+            val current = displayBlocks.find { it.key == editingKey }
+            if (current is LexicalListItemNode) {
+                finishEditingCurrentBlock()
+                commitText(LexicalSource.attachCodeBlockToListItem(textState.value, current))
+                coroutineScope.launch {
+                    delay(80)
+                    val refreshed = LexicalParser.parseToLexicalAst(textState.value)
+                    val target = refreshed.firstOrNull { it is LexicalCodeBlockNode && it.lineStart > current.lineStart }
+                    if (target != null) {
+                        activeBlockEditBuffer = LexicalSource.editableText(textState.value, target)
+                        editingKey = target.key
+                    }
+                }
+                return
+            }
+        }
         finishEditingCurrentBlock()
         if (action is LexicalAction.AddSubpage) {
             val newId = onCreateSubpage?.invoke("Subpage") ?: ("page-" + java.util.UUID.randomUUID().toString().take(4))
@@ -492,6 +513,24 @@ fun ComposeLexicalEditor(
                             value = fieldValue,
                             onValueChange = { fresh ->
                                 if (readOnly) return@BasicTextField
+                                val pasted = pastedMarkdownIn(
+                                    oldText = fieldValue.text,
+                                    newText = fresh.text,
+                                    selection = fieldValue.selection,
+                                    keepsNewlines = false
+                                )
+                                if (pasted != null) {
+                                    val normalized = LexicalSource.normalizePastedMarkdown(pasted)
+                                    val start = fieldValue.selection.min.coerceIn(0, fieldValue.text.length)
+                                    val end = fieldValue.selection.max.coerceIn(start, fieldValue.text.length)
+                                    val updated = fieldValue.text.substring(0, start) +
+                                        normalized +
+                                        fieldValue.text.substring(end)
+                                    val caret = start + normalized.length
+                                    fieldValue = TextFieldValue(updated, TextRange(caret))
+                                    commitText(updated)
+                                    return@BasicTextField
+                                }
                                 val processed = expandSlashCode(fresh) ?: ensureEscapeParagraph(fresh)
                                 fieldValue = processed
                                 commitText(processed.text)
@@ -535,6 +574,18 @@ fun ComposeLexicalEditor(
                                     },
                                     onEditBufferChanged = { fresh ->
                                         activeBlockEditBuffer = fresh
+                                    },
+                                    onPasteMarkdown = { pasted, selection, blockText ->
+                                        val updated = LexicalSource.insertMarkdownAtBlock(
+                                            currentMarkdown = textState.value,
+                                            block = block,
+                                            pastedMarkdown = pasted,
+                                            currentSelection = selection,
+                                            currentBlockText = blockText
+                                        )
+                                        commitText(updated)
+                                        fieldValue = TextFieldValue(updated, TextRange(updated.length))
+                                        editingKey = null
                                     },
                                     onLinkClicked = { url ->
                                         onLinkClicked?.invoke(url)
@@ -587,6 +638,22 @@ fun ComposeLexicalEditor(
                 if (currentEditingBlock != null) {
                     BlockActionToolset(
                         onDone = { finishEditingCurrentBlock() },
+                        isListItem = currentEditingBlock is LexicalListItemNode,
+                        onAttachCode = {
+                            finishEditingCurrentBlock()
+                            if (currentEditingBlock is LexicalListItemNode) {
+                                commitText(LexicalSource.attachCodeBlockToListItem(textState.value, currentEditingBlock))
+                                coroutineScope.launch {
+                                    delay(80)
+                                    val refreshed = LexicalParser.parseToLexicalAst(textState.value)
+                                    val target = refreshed.firstOrNull { it is LexicalCodeBlockNode && it.lineStart > currentEditingBlock.lineStart }
+                                    if (target != null) {
+                                        activeBlockEditBuffer = LexicalSource.editableText(textState.value, target)
+                                        editingKey = target.key
+                                    }
+                                }
+                            }
+                        },
                         onAddBelow = {
                             finishEditingCurrentBlock()
                             val updated = LexicalSource.insertBlockBelow(textState.value, currentEditingBlock)
@@ -658,6 +725,7 @@ private fun BlockComponent(
     isEditing: Boolean,
     onStartEditing: () -> Unit,
     onEditBufferChanged: (String) -> Unit,
+    onPasteMarkdown: (String, TextRange, String) -> Unit,
     onLinkClicked: (String) -> Unit,
     onTimestampClicked: (Int) -> Unit,
     onToggleTask: (Boolean) -> Unit,
@@ -701,11 +769,26 @@ private fun BlockComponent(
                 .fillMaxWidth()
                 .wrapContentHeight()
                 .padding(vertical = 4.dp)
+                .padding(start = if (block is LexicalCodeBlockNode && block.indentPrefix.isNotEmpty()) (block.indentLevel * 22 + 24).dp else 0.dp)
                 .padding(end = 56.dp) // Leave room for fixed center-right toolset
         ) {
-            BasicTextField(
+        var pasteHandled by remember(block.key) { mutableStateOf(false) }
+
+        BasicTextField(
                 value = editBuffer,
                 onValueChange = { fresh ->
+                    if (pasteHandled) return@BasicTextField
+                    val pasted = pastedMarkdownIn(
+                        oldText = editBuffer.text,
+                        newText = fresh.text,
+                        selection = editBuffer.selection,
+                        keepsNewlines = LexicalSource.keepsNewlines(block)
+                    )
+                    if (pasted != null) {
+                        pasteHandled = true
+                        onPasteMarkdown(pasted, editBuffer.selection, editBuffer.text)
+                        return@BasicTextField
+                    }
                     editBuffer = fresh
                     onEditBufferChanged(fresh.text)
                 },
@@ -926,11 +1009,9 @@ private fun BlockComponent(
         }
 
         is LexicalCodeBlockNode -> {
-            LexicalCodeBlock(
-                block = block,
-                readOnly = readOnly,
-                onStartEditing = onStartEditing
-            )
+            Box(modifier = modifier.fillMaxWidth().padding(start = if (block.indentPrefix.isNotEmpty()) (block.indentLevel * 22 + 24).dp else 0.dp)) {
+                LexicalCodeBlock(block = block, readOnly = readOnly, onStartEditing = onStartEditing)
+            }
         }
 
         is LexicalListItemNode -> {
@@ -1107,6 +1188,8 @@ private fun RenderedBlockText(
 @Composable
 private fun BlockActionToolset(
     onDone: () -> Unit,
+    onAttachCode: () -> Unit,
+    isListItem: Boolean,
     onAddBelow: () -> Unit,
     onDelete: () -> Unit,
     onMoveUp: () -> Unit,
@@ -1140,6 +1223,12 @@ private fun BlockActionToolset(
                 modifier = Modifier.size(38.dp)
             ) {
                 Icon(Icons.Default.Add, contentDescription = "Add Block Below", tint = IndigoAccent, modifier = Modifier.size(20.dp))
+            }
+
+            if (isListItem) {
+                IconButton(onClick = onAttachCode, modifier = Modifier.size(38.dp)) {
+                    Icon(Icons.Default.Code, contentDescription = "Attach Code (Nested)", tint = IndigoAccent, modifier = Modifier.size(19.dp))
+                }
             }
 
             IconButton(

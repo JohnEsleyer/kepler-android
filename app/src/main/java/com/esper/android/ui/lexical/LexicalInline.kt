@@ -137,6 +137,7 @@ object LexicalInline {
     private const val CODE_DOUBLE = """``([^`\n]+)``"""
     private const val CODE = """`([^`\n]+)`"""
     private const val MATH = """\$([^$\n]+)\$"""
+    private const val MATH_PAREN = """\\\(([^\n]+?)\\\)"""
     private const val LINK = """\[([^\]\n]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)"""
     private const val TIMESTAMP = """\[(\d{1,2}:\d{2}(?::\d{2})?)\]"""
     private const val BOLD_STAR = """(\*{2,})(?=\S)(.+?)(?<=\S)(\*{2,})"""
@@ -150,6 +151,7 @@ object LexicalInline {
     private val codeDoubleRe = Regex(CODE_DOUBLE)
     private val codeRe = Regex(CODE)
     private val mathRe = Regex(MATH)
+    private val mathParenRe = Regex(MATH_PAREN)
     private val linkRe = Regex(LINK)
     private val timestampRe = Regex(TIMESTAMP)
     private val boldStarRe = Regex(BOLD_STAR)
@@ -389,6 +391,7 @@ object LexicalInline {
         consider(codeDoubleRe, "code", -1, 1)
         consider(codeRe, "code", 0, 1)
         consider(mathRe, "math", 1, 1)
+        consider(mathParenRe, "math", 1, 1)
         consider(linkRe, "link", 2, 1, 2)
         consider(timestampRe, "timestamp", 3, 1)
         consider(boldStarRe, "bold", 4, 2)

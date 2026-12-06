@@ -228,4 +228,30 @@ class LexicalInlineTest {
             )
         )
     }
+
+    // ------------------------------------------------------------ latex & math
+
+    @Test
+    fun `LatexSymbols translates fractions, trig functions, and degrees`() {
+        assertEquals(
+            "sin(θ) = Opposite / Hypotenuse",
+            LatexSymbols.toInlineText("""\sin(\theta) = \frac{\text{Opposite}}{\text{Hypotenuse}}""")
+        )
+        assertEquals(
+            "sin(θ) = Opposite / …",
+            LatexSymbols.toInlineText("""\sin(\theta) = \frac{\text{Opposite}}""")
+        )
+        assertEquals(
+            "90°",
+            LatexSymbols.toInlineText("""90^\circ""")
+        )
+    }
+
+    @Test
+    fun `LexicalInline parses paren inline math delimiters`() {
+        val nodes = LexicalInline.toNodes("""\(90^\circ\)""")
+        assertEquals(1, nodes.size)
+        val math = nodes.first() as LexicalInlineMathNode
+        assertEquals("""90^\circ""", math.latex)
+    }
 }

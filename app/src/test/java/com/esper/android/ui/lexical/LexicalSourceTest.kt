@@ -460,4 +460,11 @@ class LexicalSourceTest {
         assertTrue(parsed.any { it is LexicalMathBlockNode })
         assertTrue(parsed.any { it is LexicalParagraphNode })
     }
+
+    @Test
+    fun `bare latex and paren math are detected as markdown formatting`() {
+        assertTrue(LexicalSource.isMarkdownFormatting("""\sin(\theta) = \frac{\text{Opposite}}{\text{Hypotenuse}}"""))
+        assertTrue(LexicalSource.isMarkdownFormatting("""90^\circ"""))
+        assertTrue(LexicalSource.isMarkdownFormatting("""\(x + y\)"""))
+    }
 }

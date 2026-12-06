@@ -40,7 +40,8 @@ object LexicalParser {
     private data class ListStackEntry(
         val indent: Int,
         val isOrdered: Boolean,
-        val level: Int
+        val level: Int,
+        val contentColumn: Int
     )
 
     // ---------------------------------------------------------------- parsing
@@ -76,7 +77,9 @@ object LexicalParser {
                 // a hard break (two or more blanks) or a non-list block does.
                 val nextLine = lines.getOrNull(i)
                 val nextIsList = nextLine != null && parseListMarker(nextLine) != null
-                if (run > 1 || !nextIsList) {
+                val nextIsNestedBlock = nextLine != null && listStack.isNotEmpty() &&
+                    leadingWidth(nextLine) >= listStack.last().contentColumn
+                if (run > 1 || (!nextIsList && !nextIsNestedBlock)) {
                     listStack.clear()
                 }
                 continue
@@ -91,12 +94,16 @@ object LexicalParser {
                 val marker = fence.groupValues[1]
                 val language = fence.groupValues[2].trim().ifEmpty { "text" }
                 val start = i
+                val parent = listStack.lastOrNull()
+                val nested = parent != null && indent >= parent.contentColumn
+                val fenceIndentPrefix = if (nested) line.takeWhile { it == ' ' || it == '\t' } else ""
                 val body = mutableListOf<String>()
                 i++
                 while (i < lines.size) {
                     val candidate = lines[i].trim()
                     if (candidate.startsWith(marker.take(3))) break
-                    body += lines[i]
+                    val raw = lines[i]
+                    body += if (fenceIndentPrefix.isEmpty()) raw else stripIndent(raw, indent)
                     i++
                 }
                 val end = i.coerceAtMost(lines.size - 1)
@@ -105,32 +112,38 @@ object LexicalParser {
                     code = body.joinToString("\n"),
                     language = language,
                     lineStart = start,
-                    lineEnd = end
+                    lineEnd = end,
+                    indentLevel = if (nested) parent!!.level + 1 else 0,
+                    indentPrefix = fenceIndentPrefix
                 )
                 if (i < lines.size) i++
-                listStack.clear()
+                if (!nested) listStack.clear()
                 continue
             }
 
             // ------------------------------------------------------ math block
             if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
-                val closer = if (trimmed.startsWith("$$")) "$$" else "\\]"
+                val openPrefix = if (trimmed.startsWith("$$")) "$$" else "\\["
+                val closer = if (openPrefix == "$$") "$$" else "\\]"
                 val start = i
                 val body = mutableListOf<String>()
-                val inner = trimmed
-                    .removePrefix("$$").removePrefix("\\[")
-                    .removeSuffix("$$").removeSuffix("\\]")
+                val afterOpen = trimmed.removePrefix(openPrefix)
 
                 val opensAndClosesOnOneLine =
-                    trimmed.length > 2 && trimmed.endsWith(closer)
+                    trimmed.length > openPrefix.length + closer.length && afterOpen.endsWith(closer)
 
                 if (opensAndClosesOnOneLine) {
-                    body += inner.trim()
+                    body += afterOpen.removeSuffix(closer).trim()
                 } else {
+                    if (afterOpen.isNotBlank()) body += afterOpen.trimStart()
                     i++
                     while (i < lines.size && !lines[i].trim().endsWith(closer)) {
                         body += lines[i]
                         i++
+                    }
+                    if (i < lines.size) {
+                        val beforeClose = lines[i].trim().removeSuffix(closer).trim()
+                        if (beforeClose.isNotEmpty()) body += beforeClose
                     }
                 }
                 val end = i.coerceAtMost(lines.size - 1)
@@ -317,7 +330,7 @@ object LexicalParser {
                 val level: Int
                 if (listStack.isEmpty()) {
                     level = 0
-                    listStack.add(ListStackEntry(marker.indent, marker.ordered, 0))
+                    listStack.add(ListStackEntry(marker.indent, marker.ordered, 0, marker.contentColumn))
                 } else {
                     // Close levels that this marker has stepped out of.
                     while (listStack.isNotEmpty() && listStack.last().indent > marker.indent) {
@@ -337,12 +350,12 @@ object LexicalParser {
                     val top = listStack.lastOrNull()
                     when {
                         top == null -> {
-                            listStack.add(ListStackEntry(marker.indent, marker.ordered, 0))
+                            listStack.add(ListStackEntry(marker.indent, marker.ordered, 0, marker.contentColumn))
                             level = 0
                         }
                         marker.indent > top.indent -> {
                             val nextLevel = top.level + 1
-                            listStack.add(ListStackEntry(marker.indent, marker.ordered, nextLevel))
+                            listStack.add(ListStackEntry(marker.indent, marker.ordered, nextLevel, marker.contentColumn))
                             level = nextLevel
                         }
                         else -> {
@@ -352,7 +365,7 @@ object LexicalParser {
                                 level = top.level
                             } else if (top.isOrdered && !marker.ordered) {
                                 val nextLevel = top.level + 1
-                                listStack.add(ListStackEntry(marker.indent, marker.ordered, nextLevel))
+                                listStack.add(ListStackEntry(marker.indent, marker.ordered, nextLevel, marker.contentColumn))
                                 level = nextLevel
                             } else {
                                 level = top.level

@@ -121,4 +121,16 @@ class MarkdownNormalizeTest {
         assertFalse(normalized.contains('\r'))
         assertFalse(normalized.contains('\u00A0'))
     }
+
+    @Test
+    fun `standalone bare latex fraction wraps in display math and inline bare latex wraps in dollar`() {
+        val display = LexicalSource.normalizePastedMarkdown("""\sin(\theta) = \frac{\text{Opposite}}{\text{Hypotenuse}}""")
+        assertEquals("$$\n\\sin(\\theta) = \\frac{\\text{Opposite}}{\\text{Hypotenuse}}\n$$", display)
+
+        val inline = LexicalSource.normalizePastedMarkdown("""Right angle is 90^\circ.""")
+        assertEquals("""Right angle is $90^\circ$.""", inline)
+
+        val untouched = LexicalSource.normalizePastedMarkdown("Keep `90^\\circ` and \$90^\\circ\$ as is.")
+        assertEquals("Keep `90^\\circ` and \$90^\\circ\$ as is.", untouched)
+    }
 }

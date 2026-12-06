@@ -7,7 +7,6 @@ import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -15,6 +14,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.esper.android.ui.lexical.LatexSymbols
+import org.json.JSONObject
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -23,20 +24,19 @@ fun KaTeXMathView(
     isDisplayMode: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    var isLoading by remember { mutableStateOf(true) }
+    val fallbackText = remember(latex) { LatexSymbols.toInlineText(latex) }
+    val latexJson = remember(latex) { JSONObject.quote(latex) }
+    val fallbackJson = remember(fallbackText) { JSONObject.quote(fallbackText) }
+    var renderedHeightDp by remember(latex) { mutableStateOf(if (isDisplayMode) 64 else 34) }
 
-    val sanitizedLatex = latex
-        .replace("\\", "\\\\")
-        .replace("`", "\\`")
-        .replace("$", "\\$")
-
-    val html = """
+    val html = remember(latexJson, fallbackJson, isDisplayMode) {
+        """
         <!DOCTYPE html>
         <html>
         <head>
           <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
-          <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-          <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+          <link rel="stylesheet" href="file:///android_asset/katex/katex.min.css">
+          <script defer src="file:///android_asset/katex/katex.min.js"></script>
           <style>
             * { box-sizing: border-box; margin: 0; padding: 0; }
             html, body {
@@ -47,7 +47,8 @@ fun KaTeXMathView(
               align-items: center;
               justify-content: ${if (isDisplayMode) "center" else "flex-start"};
               min-height: 100%;
-              overflow: hidden;
+              overflow-x: auto;
+              overflow-y: hidden;
             }
             #math { padding: 4px 6px; }
             .katex { font-size: 1.12em; color: #A5B4FC; }
@@ -57,19 +58,21 @@ fun KaTeXMathView(
           <div id="math"></div>
           <script>
             window.addEventListener('DOMContentLoaded', () => {
+              const target = document.getElementById('math');
               try {
-                katex.render(`$sanitizedLatex`, document.getElementById('math'), {
+                katex.render($latexJson, target, {
                   displayMode: ${isDisplayMode},
                   throwOnError: false
                 });
-              } catch(e) {
-                document.getElementById('math').innerText = `$sanitizedLatex`;
+              } catch (e) {
+                target.innerText = $fallbackJson;
               }
             });
           </script>
         </body>
         </html>
-    """.trimIndent()
+        """.trimIndent()
+    }
 
     Box(
         modifier = modifier
@@ -88,18 +91,33 @@ fun KaTeXMathView(
                     setBackgroundColor(0)
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.allowFileAccess = true
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            isLoading = false
+                            view?.evaluateJavascript("document.getElementById('math').scrollHeight") { raw ->
+                                val measuredDp = raw?.toFloatOrNull()?.toInt()
+                                if (measuredDp != null && measuredDp > 0) {
+                                    renderedHeightDp = maxOf(
+                                        if (isDisplayMode) 58 else 34,
+                                        measuredDp + 16
+                                    )
+                                }
+                            }
                         }
                     }
-                    loadDataWithBaseURL("https://localhost/", html, "text/html", "UTF-8", null)
+                    tag = html
+                    loadDataWithBaseURL("file:///android_asset/katex/", html, "text/html", "UTF-8", null)
                 }
             },
             update = { wv ->
-                wv.loadDataWithBaseURL("https://localhost/", html, "text/html", "UTF-8", null)
+                if (wv.tag != html) {
+                    wv.tag = html
+                    wv.loadDataWithBaseURL("file:///android_asset/katex/", html, "text/html", "UTF-8", null)
+                }
             },
-            modifier = Modifier.fillMaxWidth().height(if (isDisplayMode) 58.dp else 34.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(renderedHeightDp.dp)
         )
     }
 }
