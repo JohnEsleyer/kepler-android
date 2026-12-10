@@ -110,8 +110,8 @@ class InlineMarkdownTransformation(
         LexicalInlineKind.MATH -> SpanStyle(
             color = colors.math,
             background = colors.mathBackground,
-            fontFamily = FontFamily.Monospace,
-            fontSize = scaledTextSize(base.fontSize, 0.9f)
+            fontFamily = FontFamily.Serif,
+            fontSize = scaledTextSize(base.fontSize, 0.96f)
         )
         LexicalInlineKind.LINK -> SpanStyle(
             color = colors.link,
@@ -262,7 +262,7 @@ class LiveBlockVisualTransformation(
         LexicalInlineKind.MATH -> SpanStyle(
             color = colors.math,
             background = colors.mathBackground,
-            fontFamily = FontFamily.Monospace,
+            fontFamily = FontFamily.Serif,
             fontSize = 13.sp
         )
         LexicalInlineKind.LINK -> SpanStyle(

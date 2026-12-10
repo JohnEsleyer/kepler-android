@@ -703,7 +703,7 @@ object LexicalSource {
                 }
             }
             is LexicalMathBlockNode -> {
-                if (text.trim().startsWith("$$") || text.trim().startsWith("\\[")) {
+                if (text.trim().startsWith("$$") || text.trim().startsWith("\\[") || text.trim().startsWith("```") || text.trim().startsWith("~~~")) {
                     text.split('\n')
                 } else if (start == end) {
                     val original = lines[start].trim()

@@ -1,5 +1,10 @@
 package com.esper.android.ui.workspace
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -9,6 +14,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Attachment
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -17,6 +24,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -24,7 +33,9 @@ import com.esper.android.data.model.CanvasEntity
 import com.esper.android.data.model.PageEntity
 import com.esper.android.ui.components.ConfirmDeleteDialog
 import com.esper.android.ui.components.LocalReadOnlyMode
+import com.esper.android.ui.lexical.KEPLER_LLM_TXT
 import com.esper.android.ui.theme.*
+import kotlinx.coroutines.delay
 
 @Composable
 fun ChapterDrawerContent(
@@ -37,10 +48,19 @@ fun ChapterDrawerContent(
     onReorderPages: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> }
 ) {
     val isReadOnly = LocalReadOnlyMode.current
+    val context = LocalContext.current
     var showCreateDialog by remember { mutableStateOf(false) }
     var newPageTitle by remember { mutableStateOf("") }
     var selectedParentId by remember { mutableStateOf<String?>(null) }
     var pageToDelete by remember { mutableStateOf<PageEntity?>(null) }
+    var llmCopied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(llmCopied) {
+        if (llmCopied) {
+            delay(2000)
+            llmCopied = false
+        }
+    }
 
     ModalDrawerSheet(
         drawerContainerColor = CosmicSlate,
@@ -67,12 +87,51 @@ fun ChapterDrawerContent(
                         color = TextPrimary
                     )
                 }
-                if (!isReadOnly) {
-                    IconButton(onClick = {
-                        selectedParentId = null
-                        showCreateDialog = true
-                    }) {
-                        Icon(Icons.Default.Add, contentDescription = "Add Chapter", tint = IndigoAccent)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Kepler llm.txt", KEPLER_LLM_TXT))
+                            llmCopied = true
+                            Toast.makeText(context, "Copied llm.txt to clipboard", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (llmCopied) EmeraldSync.copy(alpha = 0.2f) else IndigoAccent.copy(alpha = 0.16f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (llmCopied) EmeraldSync.copy(alpha = 0.6f) else IndigoAccent.copy(alpha = 0.45f)
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (llmCopied) Icons.Default.Check else Icons.Default.ContentCopy,
+                                contentDescription = "Copy llm.txt",
+                                tint = if (llmCopied) EmeraldSync else IndigoGlow,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = if (llmCopied) "Copied" else "llm.txt",
+                                color = if (llmCopied) EmeraldSync else IndigoGlow,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                    if (!isReadOnly) {
+                        IconButton(onClick = {
+                            selectedParentId = null
+                            showCreateDialog = true
+                        }) {
+                            Icon(Icons.Default.Add, contentDescription = "Add Chapter", tint = IndigoAccent)
+                        }
                     }
                 }
             }

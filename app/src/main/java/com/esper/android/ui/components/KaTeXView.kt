@@ -17,6 +17,40 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.esper.android.ui.lexical.LatexSymbols
 import org.json.JSONObject
 
+/**
+ * Kepler math shorthands shared by the Android KaTeX view and the desktop
+ * editor. Keys are the macro names (with a leading backslash) and values are
+ * the KaTeX expansions.
+ */
+const val KEPLER_KATEX_MACROS_JS = """
+{
+  "\\R": "\\mathbb{R}",
+  "\\N": "\\mathbb{N}",
+  "\\Z": "\\mathbb{Z}",
+  "\\Q": "\\mathbb{Q}",
+  "\\C": "\\mathbb{C}",
+  "\\F": "\\mathbb{F}",
+  "\\H": "\\mathbb{H}",
+  "\\dd": "\\mathrm{d}",
+  "\\dv": "\\frac{\\mathrm{d}#1}{\\mathrm{d}#2}",
+  "\\pdv": "\\frac{\\partial #1}{\\partial #2}",
+  "\\grad": "\\nabla",
+  "\\curl": "\\nabla \\times",
+  "\\divg": "\\nabla \\cdot",
+  "\\ket": "\\left|#1\\right\\rangle",
+  "\\bra": "\\left\\langle#1\\right|",
+  "\\braket": "\\left\\langle#1\\middle|#2\\right\\rangle",
+  "\\expval": "\\left\\langle#1\\right\\rangle",
+  "\\abs": "\\left|#1\\right|",
+  "\\norm": "\\left\\|#1\\right\\|",
+  "\\inner": "\\left\\langle#1, #2\\right\\rangle",
+  "\\floor": "\\left\\lfloor#1\\right\\rfloor",
+  "\\ceil": "\\left\\lceil#1\\right\\rceil",
+  "\\T": "^{\\mathsf{T}}",
+  "\\dag": "^{\\dagger}"
+}
+"""
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun KaTeXMathView(
@@ -51,7 +85,7 @@ fun KaTeXMathView(
               overflow-y: hidden;
             }
             #math { padding: 4px 6px; }
-            .katex { font-size: 1.12em; color: #A5B4FC; }
+            .katex { font-size: 1.15em; color: #C7D2FE; }
           </style>
         </head>
         <body>
@@ -62,7 +96,13 @@ fun KaTeXMathView(
               try {
                 katex.render($latexJson, target, {
                   displayMode: ${isDisplayMode},
-                  throwOnError: false
+                  throwOnError: false,
+                  strict: false,
+                  trust: true,
+                  macros: $KEPLER_KATEX_MACROS_JS
+                });
+                requestAnimationFrame(() => {
+                  target.dispatchEvent(new Event('kepler:math-rendered'));
                 });
               } catch (e) {
                 target.innerText = $fallbackJson;
@@ -93,8 +133,8 @@ fun KaTeXMathView(
                     settings.domStorageEnabled = true
                     settings.allowFileAccess = true
                     webViewClient = object : WebViewClient() {
-                        override fun onPageFinished(view: WebView?, url: String?) {
-                            view?.evaluateJavascript("document.getElementById('math').scrollHeight") { raw ->
+                        private fun measure(view: WebView) {
+                            view.evaluateJavascript("document.getElementById('math').scrollHeight") { raw ->
                                 val measuredDp = raw?.toFloatOrNull()?.toInt()
                                 if (measuredDp != null && measuredDp > 0) {
                                     renderedHeightDp = maxOf(
@@ -103,6 +143,14 @@ fun KaTeXMathView(
                                     )
                                 }
                             }
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            val target = view ?: return
+                            measure(target)
+                            // KaTeX may finish typesetting just after the page
+                            // reports as loaded; measure once more on the next frame.
+                            target.postDelayed({ measure(target) }, 120)
                         }
                     }
                     tag = html

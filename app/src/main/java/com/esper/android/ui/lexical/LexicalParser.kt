@@ -107,15 +107,25 @@ object LexicalParser {
                     i++
                 }
                 val end = i.coerceAtMost(lines.size - 1)
-                blocks += LexicalCodeBlockNode(
-                    key = "block_${blocks.size}",
-                    code = body.joinToString("\n"),
-                    language = language,
-                    lineStart = start,
-                    lineEnd = end,
-                    indentLevel = if (nested) parent!!.level + 1 else 0,
-                    indentPrefix = fenceIndentPrefix
-                )
+                val isMathFenceLang = language.lowercase() in setOf("math", "latex", "katex")
+                if (isMathFenceLang && !nested) {
+                    blocks += LexicalMathBlockNode(
+                        key = "block_${blocks.size}",
+                        latex = body.joinToString("\n").trim('\n'),
+                        lineStart = start,
+                        lineEnd = end
+                    )
+                } else {
+                    blocks += LexicalCodeBlockNode(
+                        key = "block_${blocks.size}",
+                        code = body.joinToString("\n"),
+                        language = language,
+                        lineStart = start,
+                        lineEnd = end,
+                        indentLevel = if (nested) parent!!.level + 1 else 0,
+                        indentPrefix = fenceIndentPrefix
+                    )
+                }
                 if (i < lines.size) i++
                 if (!nested) listStack.clear()
                 continue

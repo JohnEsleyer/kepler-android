@@ -103,8 +103,8 @@ fun buildInlineText(
                 SpanStyle(
                     color = colors.math,
                     background = colors.mathBackground,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = scaledTextSize(base.fontSize, 0.9f)
+                    fontFamily = FontFamily.Serif,
+                    fontSize = scaledTextSize(base.fontSize, 0.96f)
                 )
             ) {
                 // Inline math cannot host KaTeX; translate common commands

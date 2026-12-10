@@ -32,6 +32,7 @@ import com.esper.android.ui.workspace.RecentPageItem
 import com.esper.android.ui.workspace.TabItemData
 import com.esper.android.ui.workspace.TabsBottomSheet
 import com.esper.android.ui.workspace.WorkspaceScreen
+import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -62,6 +63,86 @@ class MainActivity : ComponentActivity() {
         getSharedPreferences("kepler_bookmarks", Context.MODE_PRIVATE)
     }
 
+    private val tabPrefs by lazy {
+        getSharedPreferences("kepler_tabs", Context.MODE_PRIVATE)
+    }
+
+    private data class PersistedTab(
+        val notebookId: String,
+        val workspaceId: String,
+        val title: String,
+        val description: String = "",
+        val coverPreset: String = "celestial",
+        val tagsCsv: String = "",
+        val pageNumber: Int = 1,
+        val pageId: String? = null,
+        val lastOpenedAt: Long = 0L
+    )
+
+    private data class PersistedRecentPage(
+        val notebookId: String,
+        val workspaceId: String,
+        val notebookTitle: String,
+        val coverPreset: String = "celestial",
+        val pageId: String,
+        val pageTitle: String,
+        val pageNumber: Int
+    )
+
+    private data class PersistedTabState(
+        val tabs: List<PersistedTab> = emptyList(),
+        val recentPages: List<PersistedRecentPage> = emptyList(),
+        val activeNotebookId: String? = null,
+        val activePageIndex: Int = 0
+    )
+
+    private fun loadPersistedTabs(gson: Gson = Gson()): PersistedTabState {
+        val raw = tabPrefs.getString("tab_state_json", null) ?: return PersistedTabState()
+        return try {
+            gson.fromJson(raw, PersistedTabState::class.java) ?: PersistedTabState()
+        } catch (_: Exception) {
+            PersistedTabState()
+        }
+    }
+
+    private fun savePersistedTabs(
+        tabs: List<TabItemData>,
+        recent: List<RecentPageItem>,
+        activeNotebookId: String?,
+        activePageIndex: Int,
+        gson: Gson = Gson()
+    ) {
+        val payload = PersistedTabState(
+            tabs = tabs.map {
+                PersistedTab(
+                    notebookId = it.notebook.id,
+                    workspaceId = it.notebook.workspaceId,
+                    title = it.notebook.title,
+                    description = it.notebook.description,
+                    coverPreset = it.notebook.coverPreset,
+                    tagsCsv = it.notebook.tagsCsv,
+                    pageNumber = it.pageNumber,
+                    pageId = it.pageId,
+                    lastOpenedAt = it.lastOpenedAt
+                )
+            },
+            recentPages = recent.map {
+                PersistedRecentPage(
+                    notebookId = it.notebook.id,
+                    workspaceId = it.notebook.workspaceId,
+                    notebookTitle = it.notebook.title,
+                    coverPreset = it.notebook.coverPreset,
+                    pageId = it.page.id,
+                    pageTitle = it.page.title,
+                    pageNumber = it.pageNumber
+                )
+            },
+            activeNotebookId = activeNotebookId,
+            activePageIndex = activePageIndex
+        )
+        tabPrefs.edit().putString("tab_state_json", gson.toJson(payload)).apply()
+    }
+
     private fun requestAllFilesAccessIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (!Environment.isExternalStorageManager()) {
@@ -86,18 +167,72 @@ class MainActivity : ComponentActivity() {
         setContent {
             EsperTheme {
                 val coroutineScope = rememberCoroutineScope()
-                var screenStack by remember { mutableStateOf(listOf(ActiveScreen.BOOKSHELF)) }
+                val gson = remember { Gson() }
+                val initialTabState = remember { loadPersistedTabs(gson) }
+
+                var screenStack by remember {
+                    mutableStateOf(
+                        if (initialTabState.activeNotebookId != null) {
+                            listOf(ActiveScreen.BOOKSHELF, ActiveScreen.WORKSPACE)
+                        } else {
+                            listOf(ActiveScreen.BOOKSHELF)
+                        }
+                    )
+                }
                 val currentScreen = screenStack.lastOrNull() ?: ActiveScreen.BOOKSHELF
 
-                var activeNotebookId by remember { mutableStateOf<String?>(null) }
-                var activePageIndex by remember { mutableIntStateOf(0) }
+                var activeNotebookId by remember { mutableStateOf(initialTabState.activeNotebookId) }
+                var activePageIndex by remember { mutableIntStateOf(initialTabState.activePageIndex) }
                 var activeEditingQuestion by remember { mutableStateOf<QuestionEntity?>(null) }
                 var configuringNotebook by remember { mutableStateOf<NotebookEntity?>(null) }
                 var selectedTagFilter by remember { mutableStateOf("All") }
 
-                var openTabItems by remember { mutableStateOf(emptyList<TabItemData>()) }
-                var recentPageItems by remember { mutableStateOf<List<RecentPageItem>>(emptyList()) }
+                var openTabItems by remember {
+                    mutableStateOf(
+                        initialTabState.tabs.map { p ->
+                            TabItemData(
+                                notebook = NotebookEntity(
+                                    id = p.notebookId,
+                                    workspaceId = p.workspaceId,
+                                    title = p.title,
+                                    description = p.description,
+                                    coverPreset = p.coverPreset,
+                                    tagsCsv = p.tagsCsv
+                                ),
+                                pageNumber = p.pageNumber,
+                                pageId = p.pageId,
+                                lastOpenedAt = p.lastOpenedAt
+                            )
+                        }
+                    )
+                }
+                var recentPageItems by remember {
+                    mutableStateOf(
+                        initialTabState.recentPages.map { r ->
+                            RecentPageItem(
+                                notebook = NotebookEntity(
+                                    id = r.notebookId,
+                                    workspaceId = r.workspaceId,
+                                    title = r.notebookTitle,
+                                    description = "",
+                                    coverPreset = r.coverPreset
+                                ),
+                                page = PageEntity(
+                                    id = r.pageId,
+                                    notebookId = r.notebookId,
+                                    title = r.pageTitle
+                                ),
+                                pageNumber = r.pageNumber
+                            )
+                        }
+                    )
+                }
                 var isTabsSheetOpen by remember { mutableStateOf(false) }
+
+                // Persist any tab/recent/active-tab mutations immediately.
+                LaunchedEffect(openTabItems, recentPageItems, activeNotebookId, activePageIndex) {
+                    savePersistedTabs(openTabItems, recentPageItems, activeNotebookId, activePageIndex, gson)
+                }
 
                 val workspaces by db.dao().observeAllWorkspaces().collectAsState(initial = emptyList())
                 var activeWorkspace by remember { mutableStateOf<WorkspaceEntity?>(null) }
@@ -136,7 +271,14 @@ class MainActivity : ComponentActivity() {
                     val validIds = withContext(Dispatchers.IO) {
                         db.dao().getAllWorkspaces().map { it.id }.toSet()
                     }
-                    openTabItems = openTabItems.filter { it.notebook.workspaceId in validIds }
+                    val existingTabIds = withContext(Dispatchers.IO) {
+                        openTabItems.mapNotNull { tab ->
+                            if (db.dao().getNotebookById(tab.notebook.id) != null) tab.notebook.id else null
+                        }.toSet()
+                    }
+                    openTabItems = openTabItems.filter {
+                        it.notebook.workspaceId in validIds && it.notebook.id in existingTabIds
+                    }
                     recentPageItems = recentPageItems.filter { it.notebook.workspaceId in validIds }
                     val currentId = activeNotebookId
                     if (currentId != null) {
@@ -164,6 +306,16 @@ class MainActivity : ComponentActivity() {
                 }
 
                 LaunchedEffect(Unit) {
+                    val initialActiveId = initialTabState.activeNotebookId
+                    if (initialActiveId != null) {
+                        withContext(Dispatchers.IO) {
+                            val nb = db.dao().getNotebookById(initialActiveId)
+                            val targetWsId = nb?.workspaceId
+                            if (targetWsId != null && db.dao().getWorkspaceById(targetWsId) != null) {
+                                vaultManager.setActiveWorkspace(targetWsId)
+                            }
+                        }
+                    }
                     rescanCurrentWorkspace()
                 }
 
@@ -749,6 +901,7 @@ onCreateSubpage = { subTitle ->
                                 coroutineScope.launch {
                                     vaultManager.deleteBook(id)
                                     openTabItems = openTabItems.filter { it.notebook.id != id }
+                                    recentPageItems = recentPageItems.filter { it.notebook.id != id }
                                 }
                             },
                             onToggleBookmark = { bookId -> toggleBookmark(bookId) },

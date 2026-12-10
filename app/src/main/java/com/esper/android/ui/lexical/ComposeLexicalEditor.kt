@@ -95,6 +95,33 @@ sealed interface LexicalAction {
     object AddSubpage : LexicalAction
 }
 
+private data class MathNotationPreset(
+    val label: String,
+    val preview: String,
+    val snippet: String,
+    val isDisplayBlock: Boolean = false
+)
+
+private val MATH_NOTATION_PRESETS = listOf(
+    MathNotationPreset("Inline \$…\$", "\$x\$", "\$x\$"),
+    MathNotationPreset("Block \$\$…\$\$", "\$\$", "\$\$\n\n\$\$", isDisplayBlock = true),
+    MathNotationPreset("Fraction", "a/b", "\\frac{a}{b}"),
+    MathNotationPreset("Root", "√x", "\\sqrt{x}"),
+    MathNotationPreset("Integral", "∫", "\\int_{a}^{b} f(x)\\,\\dd x"),
+    MathNotationPreset("Sum", "∑", "\\sum_{i=1}^{n} x_i"),
+    MathNotationPreset("Limit", "lim", "\\lim_{x \\to \\infty} f(x)"),
+    MathNotationPreset("Deriv", "df/dx", "\\dv{y}{x}"),
+    MathNotationPreset("Partial", "∂f/∂x", "\\pdv{f}{x}"),
+    MathNotationPreset("Vector", "v⃗", "\\vec{v}"),
+    MathNotationPreset("Bra-Ket", "⟨φ|ψ⟩", "\\braket{\\phi}{\\psi}"),
+    MathNotationPreset("Norm", "‖v‖", "\\norm{v}"),
+    MathNotationPreset("Matrix", "[a b; c d]", "\\begin{pmatrix}\na & b \\\\\nc & d\n\\end{pmatrix}", isDisplayBlock = true),
+    MathNotationPreset("Cases", "{…", "\\begin{cases}\nx, & x \\ge 0 \\\\\n-x, & x < 0\n\\end{cases}", isDisplayBlock = true),
+    MathNotationPreset("Aligned", "＝", "\\begin{aligned}\na &= b + c \\\\\n  &= d\n\\end{aligned}", isDisplayBlock = true),
+    MathNotationPreset("Sets", "ℝ ℂ ℤ", "\\R, \\N, \\Z, \\Q, \\C"),
+    MathNotationPreset("Greek", "α β θ λ", "\\alpha, \\beta, \\theta, \\lambda, \\pi, \\omega")
+)
+
 /**
  * Custom minimalist vector icon: outline of a document with a folded top-right
  * corner and interior lines, rendered strictly in blue Kepler color (#60A5FA).
@@ -229,6 +256,9 @@ fun ComposeLexicalEditor(
 
     var editingKey by remember { mutableStateOf<String?>(null) }
     var activeBlockEditBuffer by remember { mutableStateOf("") }
+    var showMathPalette by remember { mutableStateOf(false) }
+    var pendingMathInsert by remember { mutableStateOf<String?>(null) }
+    var pendingMathInsertNonce by remember { mutableIntStateOf(0) }
 
     // Auto-save ONLY runs when the user is NOT actively editing a block.
     // This prevents IME interruption, cursor jumps, and premature saves.
@@ -406,6 +436,34 @@ fun ComposeLexicalEditor(
         editingKey = null
     }
 
+    fun insertMathPreset(preset: MathNotationPreset) {
+        if (readOnly) return
+        val snippet = preset.snippet.trim('\n')
+        val payload = when {
+            preset.isDisplayBlock && snippet.startsWith("$$") -> snippet
+            preset.isDisplayBlock -> "$$\n$snippet\n$$"
+            snippet.startsWith("$") || snippet.startsWith("\\(") || snippet.startsWith("\\[") -> snippet
+            else -> "\$$snippet\$"
+        }
+        if (isRawEditMode) {
+            val start = fieldValue.selection.min.coerceIn(0, fieldValue.text.length)
+            val end = fieldValue.selection.max.coerceIn(start, fieldValue.text.length)
+            val updated = fieldValue.text.substring(0, start) + payload + fieldValue.text.substring(end)
+            fieldValue = TextFieldValue(updated, TextRange(start + payload.length))
+            commitText(updated)
+        } else if (editingKey != null) {
+            pendingMathInsert = payload
+            pendingMathInsertNonce++
+        } else {
+            finishEditingCurrentBlock()
+            val base = textState.value.trimEnd('\n')
+            val updated = if (base.isEmpty()) payload else "$base\n\n$payload"
+            commitText(updated)
+            fieldValue = TextFieldValue(updated, TextRange(updated.length))
+            editingKey = null
+        }
+    }
+
     LaunchedEffect(initialMarkdown) {
         if (textState.value == initialMarkdown) {
             if (lastSavedText != initialMarkdown) lastSavedText = initialMarkdown
@@ -479,10 +537,19 @@ fun ComposeLexicalEditor(
             canUndo = canUndo,
             canRedo = canRedo,
             onUndo = { undo() },
-            onRedo = { redo() }
+            onRedo = { redo() },
+            showMathPalette = showMathPalette,
+            onToggleMathPalette = { showMathPalette = !showMathPalette }
         )
 
         HorizontalDivider(color = BorderSlate.copy(alpha = 0.5f), thickness = 1.dp)
+
+        AnimatedVisibility(visible = showMathPalette && !readOnly) {
+            MathNotationPalette(
+                onPick = { preset -> insertMathPreset(preset) },
+                onClose = { showMathPalette = false }
+            )
+        }
 
         Box(
             modifier = Modifier
@@ -607,7 +674,10 @@ fun ComposeLexicalEditor(
                                                 commitText(lines.joinToString("\n") + trailingNewlineOf(textState.value))
                                             }
                                         }
-                                    }
+                                    },
+                                    pendingMathInsert = pendingMathInsert,
+                                    pendingMathInsertNonce = pendingMathInsertNonce,
+                                    onPendingMathInsertConsumed = { pendingMathInsert = null }
                                 )
                             }
                         }
@@ -730,12 +800,25 @@ private fun BlockComponent(
     onTimestampClicked: (Int) -> Unit,
     onToggleTask: (Boolean) -> Unit,
     onChangeCodeLanguage: (String) -> Unit,
+    pendingMathInsert: String? = null,
+    pendingMathInsertNonce: Int = 0,
+    onPendingMathInsertConsumed: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     if (isEditing && !readOnly) {
         val initialText = remember(block.key) { LexicalSource.editableText(markdown, block) }
         var editBuffer by remember(block.key) {
             mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length)))
+        }
+
+        LaunchedEffect(pendingMathInsertNonce) {
+            val insert = pendingMathInsert ?: return@LaunchedEffect
+            val start = editBuffer.selection.min.coerceIn(0, editBuffer.text.length)
+            val end = editBuffer.selection.max.coerceIn(start, editBuffer.text.length)
+            val updated = editBuffer.text.substring(0, start) + insert + editBuffer.text.substring(end)
+            editBuffer = TextFieldValue(updated, TextRange(start + insert.length))
+            onEditBufferChanged(updated)
+            onPendingMathInsertConsumed()
         }
 
         val focusRequester = remember { FocusRequester() }
@@ -922,25 +1005,74 @@ private fun BlockComponent(
         }
 
         is LexicalMathBlockNode -> {
-            Column(modifier = modifier.fillMaxWidth()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pointerInput(block.key, readOnly) {
-                            detectTapGestures(
-                                onLongPress = { if (!readOnly) onStartEditing() }
+            val context = LocalContext.current
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF060B1A),
+                border = BorderStroke(1.dp, IndigoAccent.copy(alpha = 0.28f)),
+                modifier = modifier
+                    .fillMaxWidth()
+                    .pointerInput(block.key, readOnly) {
+                        detectTapGestures(
+                            onLongPress = { if (!readOnly) onStartEditing() }
+                        )
+                    }
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(IndigoAccent.copy(alpha = 0.08f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "\u2211 KaTeX",
+                            color = IndigoGlow,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            text = "Copy LaTeX",
+                            color = TextMuted,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    clipboard.setPrimaryClip(
+                                        ClipData.newPlainText("Kepler LaTeX", block.latex)
+                                    )
+                                    Toast.makeText(
+                                        context,
+                                        "Copied LaTeX",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                                .padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                        if (!readOnly) {
+                            Text(
+                                text = "Edit",
+                                color = IndigoGlow,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .padding(start = 6.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { onStartEditing() }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
                             )
                         }
-                ) {
-                    KaTeXMathView(latex = block.latex, isDisplayMode = true)
-                    if (!readOnly) {
-                        IconButton(
-                            onClick = onStartEditing,
-                            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(28.dp)
-                        ) {
-                            Icon(Icons.Default.Edit, contentDescription = "Edit LaTeX", tint = TextMuted, modifier = Modifier.size(14.dp))
-                        }
                     }
+                    KaTeXMathView(
+                        latex = block.latex,
+                        isDisplayMode = true,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
                 }
             }
         }
@@ -1517,6 +1649,79 @@ private fun ScrollToBottomButton(
 }
 
 @Composable
+private fun MathNotationPalette(
+    onPick: (MathNotationPreset) -> Unit,
+    onClose: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Color(0xFF070B14))
+            .padding(vertical = 6.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "\u2211 Math Notations",
+                color = IndigoGlow,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = "Close",
+                color = TextMuted,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onClose)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            MATH_NOTATION_PRESETS.forEach { preset ->
+                Surface(
+                    onClick = { onPick(preset) },
+                    shape = RoundedCornerShape(8.dp),
+                    color = IndigoAccent.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, IndigoAccent.copy(alpha = 0.30f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = preset.preview,
+                            color = Color(0xFFE0E7FF),
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Serif,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = preset.label,
+                            color = TextMuted,
+                            fontSize = 9.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun LexicalToolbar(
     isRawMode: Boolean,
     onToggleMode: () -> Unit,
@@ -1530,7 +1735,9 @@ fun LexicalToolbar(
     isSaving: Boolean = false,
     hasUnsavedChanges: Boolean = false,
     saveConfirmation: String? = null,
-    onSave: (() -> Unit)? = null
+    onSave: (() -> Unit)? = null,
+    showMathPalette: Boolean = false,
+    onToggleMathPalette: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     Row(
@@ -1617,6 +1824,13 @@ fun LexicalToolbar(
             ToolbarBtn(label = "B", fontWeight = FontWeight.Bold, onClick = { onAction(LexicalAction.AddBold) })
             ToolbarBtn(label = "I", fontStyle = FontStyle.Italic, onClick = { onAction(LexicalAction.AddItalic) })
             ToolbarBtn(label = "KaTeX $$", accent = AmberGlow, onClick = { onAction(LexicalAction.AddMathBlock) })
+            if (onToggleMathPalette != null) {
+                ToolbarBtn(
+                    label = "\u2211 Notations",
+                    accent = if (showMathPalette) AmberGlow else TextSecondary,
+                    onClick = onToggleMathPalette
+                )
+            }
             ToolbarBtn(label = "List", onClick = { onAction(LexicalAction.AddBulletList) })
             ToolbarBtn(label = "Task", onClick = { onAction(LexicalAction.AddChecklist) })
             ToolbarBtn(label = "Code", onClick = { onAction(LexicalAction.AddCodeBlock) })
