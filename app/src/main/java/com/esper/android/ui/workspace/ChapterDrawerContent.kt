@@ -150,7 +150,7 @@ fun ChapterDrawerContent(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                itemsIndexed(pages, key = { _, p -> p.id }) { index, page ->
+                itemsIndexed(pages, key = { idx, p -> "${p.id}_$idx" }) { index, page ->
                     val isSelected = index == activePageIndex
                     val isSubpage = page.parentId != null
                     val hasAttachment = canvases.any { it.assignedChapter == index + 1 }

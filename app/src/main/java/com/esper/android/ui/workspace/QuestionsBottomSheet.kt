@@ -79,7 +79,7 @@ fun QuestionsBottomSheet(
                 )
             } else {
                 LazyColumn(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                    itemsIndexed(questions, key = { _, q -> q.id }) { idx, q ->
+                    itemsIndexed(questions, key = { idx, q -> "${q.id}_$idx" }) { idx, q ->
                         var isRevealed by remember(q.id) { mutableStateOf(false) }
 
                         Surface(

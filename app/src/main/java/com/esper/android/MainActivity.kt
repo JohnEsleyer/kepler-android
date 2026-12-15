@@ -32,9 +32,10 @@ import com.esper.android.ui.workspace.RecentPageItem
 import com.esper.android.ui.workspace.TabItemData
 import com.esper.android.ui.workspace.TabsBottomSheet
 import com.esper.android.ui.workspace.WorkspaceScreen
-import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -52,6 +53,20 @@ class MainActivity : ComponentActivity() {
     private val db by lazy {
         Room.databaseBuilder(applicationContext, EsperDatabase::class.java, "kepler_offline.db")
             .fallbackToDestructiveMigration()
+            .addCallback(object : androidx.room.RoomDatabase.Callback() {
+                override fun onOpen(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                    super.onOpen(db)
+                    // Older builds stored full base64 covers in a single column.
+                    // A row larger than the Android CursorWindow (~2 MB) makes
+                    // every launch throw SQLiteBlobTooBigException, so heal the
+                    // database by dropping those oversized cover blobs.
+                    try {
+                        db.execSQL(
+                            "UPDATE notebooks SET coverImage = NULL WHERE length(coverImage) > 500000"
+                        )
+                    } catch (_: Exception) {}
+                }
+            })
             .build()
     }
 
@@ -96,10 +111,67 @@ class MainActivity : ComponentActivity() {
         val activePageIndex: Int = 0
     )
 
-    private fun loadPersistedTabs(gson: Gson = Gson()): PersistedTabState {
+    private fun loadPersistedTabs(): PersistedTabState {
         val raw = tabPrefs.getString("tab_state_json", null) ?: return PersistedTabState()
         return try {
-            gson.fromJson(raw, PersistedTabState::class.java) ?: PersistedTabState()
+            val root = org.json.JSONObject(raw)
+            val tabsArr = root.optJSONArray("tabs")
+            val tabs = buildList {
+                if (tabsArr != null) {
+                    for (i in 0 until tabsArr.length()) {
+                        val obj = tabsArr.optJSONObject(i) ?: continue
+                        val nbId = obj.optString("notebookId", "").trim()
+                        val wsId = obj.optString("workspaceId", "").trim()
+                        val title = obj.optString("title", "").trim()
+                        if (nbId.isEmpty() || wsId.isEmpty()) continue
+                        add(
+                            PersistedTab(
+                                notebookId = nbId,
+                                workspaceId = wsId,
+                                title = title.ifEmpty { "Notebook" },
+                                description = obj.optString("description", ""),
+                                coverPreset = obj.optString("coverPreset", "celestial").ifBlank { "celestial" },
+                                tagsCsv = obj.optString("tagsCsv", ""),
+                                pageNumber = obj.optInt("pageNumber", 1).coerceAtLeast(1),
+                                pageId = obj.optString("pageId", "")
+                                    .takeIf { it.isNotBlank() && it != "null" },
+                                lastOpenedAt = obj.optLong("lastOpenedAt", 0L)
+                            )
+                        )
+                    }
+                }
+            }
+            val recentArr = root.optJSONArray("recentPages")
+            val recents = buildList {
+                if (recentArr != null) {
+                    for (i in 0 until recentArr.length()) {
+                        val obj = recentArr.optJSONObject(i) ?: continue
+                        val nbId = obj.optString("notebookId", "").trim()
+                        val wsId = obj.optString("workspaceId", "").trim()
+                        val pageId = obj.optString("pageId", "").trim()
+                        if (nbId.isEmpty() || wsId.isEmpty() || pageId.isEmpty()) continue
+                        add(
+                            PersistedRecentPage(
+                                notebookId = nbId,
+                                workspaceId = wsId,
+                                notebookTitle = obj.optString("notebookTitle", "Notebook"),
+                                coverPreset = obj.optString("coverPreset", "celestial").ifBlank { "celestial" },
+                                pageId = pageId,
+                                pageTitle = obj.optString("pageTitle", "Chapter"),
+                                pageNumber = obj.optInt("pageNumber", 1).coerceAtLeast(1)
+                            )
+                        )
+                    }
+                }
+            }
+            val activeId = root.optString("activeNotebookId", "")
+                .takeIf { it.isNotBlank() && it != "null" }
+            PersistedTabState(
+                tabs = tabs,
+                recentPages = recents,
+                activeNotebookId = activeId,
+                activePageIndex = root.optInt("activePageIndex", 0).coerceAtLeast(0)
+            )
         } catch (_: Exception) {
             PersistedTabState()
         }
@@ -109,52 +181,66 @@ class MainActivity : ComponentActivity() {
         tabs: List<TabItemData>,
         recent: List<RecentPageItem>,
         activeNotebookId: String?,
-        activePageIndex: Int,
-        gson: Gson = Gson()
+        activePageIndex: Int
     ) {
-        val payload = PersistedTabState(
-            tabs = tabs.map {
-                PersistedTab(
-                    notebookId = it.notebook.id,
-                    workspaceId = it.notebook.workspaceId,
-                    title = it.notebook.title,
-                    description = it.notebook.description,
-                    coverPreset = it.notebook.coverPreset,
-                    tagsCsv = it.notebook.tagsCsv,
-                    pageNumber = it.pageNumber,
-                    pageId = it.pageId,
-                    lastOpenedAt = it.lastOpenedAt
+        try {
+            val root = org.json.JSONObject()
+            val tabsArr = org.json.JSONArray()
+            tabs.distinctBy { it.notebook.id }.forEach { t ->
+                tabsArr.put(
+                    org.json.JSONObject().apply {
+                        put("notebookId", t.notebook.id)
+                        put("workspaceId", t.notebook.workspaceId)
+                        put("title", t.notebook.title)
+                        put("description", t.notebook.description)
+                        put("coverPreset", t.notebook.coverPreset)
+                        put("tagsCsv", t.notebook.tagsCsv)
+                        put("pageNumber", t.pageNumber)
+                        put("pageId", t.pageId)
+                        put("lastOpenedAt", t.lastOpenedAt)
+                    }
                 )
-            },
-            recentPages = recent.map {
-                PersistedRecentPage(
-                    notebookId = it.notebook.id,
-                    workspaceId = it.notebook.workspaceId,
-                    notebookTitle = it.notebook.title,
-                    coverPreset = it.notebook.coverPreset,
-                    pageId = it.page.id,
-                    pageTitle = it.page.title,
-                    pageNumber = it.pageNumber
+            }
+            val recentArr = org.json.JSONArray()
+            recent.distinctBy { "${it.notebook.id}:${it.page.id}" }.forEach { r ->
+                recentArr.put(
+                    org.json.JSONObject().apply {
+                        put("notebookId", r.notebook.id)
+                        put("workspaceId", r.notebook.workspaceId)
+                        put("notebookTitle", r.notebook.title)
+                        put("coverPreset", r.notebook.coverPreset)
+                        put("pageId", r.page.id)
+                        put("pageTitle", r.page.title)
+                        put("pageNumber", r.pageNumber)
+                    }
                 )
-            },
-            activeNotebookId = activeNotebookId,
-            activePageIndex = activePageIndex
-        )
-        tabPrefs.edit().putString("tab_state_json", gson.toJson(payload)).apply()
+            }
+            root.put("tabs", tabsArr)
+            root.put("recentPages", recentArr)
+            root.put("activeNotebookId", activeNotebookId)
+            root.put("activePageIndex", activePageIndex)
+            tabPrefs.edit().putString("tab_state_json", root.toString()).apply()
+        } catch (_: Exception) {}
     }
 
     private fun requestAllFilesAccessIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (!Environment.isExternalStorageManager()) {
-                try {
-                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
-                        data = Uri.parse("package:$packageName")
-                    }
-                    startActivity(intent)
-                } catch (_: Exception) {
-                    val intent = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                    startActivity(intent)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            !Environment.isExternalStorageManager()
+        ) {
+            // Ask at most once so users who prefer SAF are never trapped in a
+            // Settings loop on every launch.
+            val prefs = getSharedPreferences("kepler_workspace_prefs", Context.MODE_PRIVATE)
+            if (prefs.getBoolean("all_files_prompted", false)) return
+            prefs.edit().putBoolean("all_files_prompted", true).apply()
+            try {
+                val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                    data = Uri.parse("package:$packageName")
                 }
+                startActivity(intent)
+            } catch (_: Exception) {
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                } catch (_: Exception) {}
             }
         }
     }
@@ -167,21 +253,18 @@ class MainActivity : ComponentActivity() {
         setContent {
             EsperTheme {
                 val coroutineScope = rememberCoroutineScope()
-                val gson = remember { Gson() }
-                val initialTabState = remember { loadPersistedTabs(gson) }
+                val initialTabState = remember { loadPersistedTabs() }
+                val rescanMutex = remember { Mutex() }
 
                 var screenStack by remember {
-                    mutableStateOf(
-                        if (initialTabState.activeNotebookId != null) {
-                            listOf(ActiveScreen.BOOKSHELF, ActiveScreen.WORKSPACE)
-                        } else {
-                            listOf(ActiveScreen.BOOKSHELF)
-                        }
-                    )
+                    mutableStateOf(listOf(ActiveScreen.BOOKSHELF))
                 }
                 val currentScreen = screenStack.lastOrNull() ?: ActiveScreen.BOOKSHELF
 
-                var activeNotebookId by remember { mutableStateOf(initialTabState.activeNotebookId) }
+                // Start on the bookshelf until the persisted notebook has been
+                // validated against the on-disk workspace. Restoring straight
+                // into WORKSPACE used to crash when data files were deleted.
+                var activeNotebookId by remember { mutableStateOf<String?>(null) }
                 var activePageIndex by remember { mutableIntStateOf(initialTabState.activePageIndex) }
                 var activeEditingQuestion by remember { mutableStateOf<QuestionEntity?>(null) }
                 var configuringNotebook by remember { mutableStateOf<NotebookEntity?>(null) }
@@ -228,10 +311,21 @@ class MainActivity : ComponentActivity() {
                     )
                 }
                 var isTabsSheetOpen by remember { mutableStateOf(false) }
+                var hasCompletedInitialLaunch by remember { mutableStateOf(false) }
 
-                // Persist any tab/recent/active-tab mutations immediately.
-                LaunchedEffect(openTabItems, recentPageItems, activeNotebookId, activePageIndex) {
-                    savePersistedTabs(openTabItems, recentPageItems, activeNotebookId, activePageIndex, gson)
+                // Persist any tab/recent/active-tab mutations immediately. Skip
+                // the first write until the restored state has been validated,
+                // otherwise an invalid persisted notebook would be erased.
+                LaunchedEffect(
+                    openTabItems,
+                    recentPageItems,
+                    activeNotebookId,
+                    activePageIndex,
+                    hasCompletedInitialLaunch
+                ) {
+                    if (hasCompletedInitialLaunch) {
+                        savePersistedTabs(openTabItems, recentPageItems, activeNotebookId, activePageIndex)
+                    }
                 }
 
                 val workspaces by db.dao().observeAllWorkspaces().collectAsState(initial = emptyList())
@@ -263,32 +357,55 @@ class MainActivity : ComponentActivity() {
                 val validWorkspaceIds = remember(workspaces) { workspaces.map { it.id }.toSet() }
 
                 suspend fun rescanCurrentWorkspace() {
-                    withContext(Dispatchers.IO) {
-                        vaultManager.getActiveWorkspace()
-                        vaultManager.syncWorkspaceToLocalDatabase()
-                        activeWorkspace = vaultManager.getActiveWorkspace()
-                    }
-                    val validIds = withContext(Dispatchers.IO) {
-                        db.dao().getAllWorkspaces().map { it.id }.toSet()
-                    }
-                    val existingTabIds = withContext(Dispatchers.IO) {
-                        openTabItems.mapNotNull { tab ->
-                            if (db.dao().getNotebookById(tab.notebook.id) != null) tab.notebook.id else null
-                        }.toSet()
-                    }
-                    openTabItems = openTabItems.filter {
-                        it.notebook.workspaceId in validIds && it.notebook.id in existingTabIds
-                    }
-                    recentPageItems = recentPageItems.filter { it.notebook.workspaceId in validIds }
-                    val currentId = activeNotebookId
-                    if (currentId != null) {
-                        val exists = withContext(Dispatchers.IO) {
-                            db.dao().getNotebookById(currentId) != null
+                    rescanMutex.withLock {
+                        val resolvedWorkspace = withContext(Dispatchers.IO) {
+                            vaultManager.getActiveWorkspace()
+                            vaultManager.syncWorkspaceToLocalDatabase()
+                            vaultManager.getActiveWorkspace()
                         }
-                        if (!exists) {
+                        // Only touch Compose state from the main thread.
+                        activeWorkspace = resolvedWorkspace
+
+                        if (resolvedWorkspace == null) {
+                            // All workspaces were removed/unreadable: drop any
+                            // stale navigation state so the app opens on the
+                            // default bookshelf instead of an empty workspace.
+                            openTabItems = emptyList()
+                            recentPageItems = emptyList()
                             activeNotebookId = null
-                            if (screenStack.lastOrNull() == ActiveScreen.WORKSPACE) {
-                                screenStack = listOf(ActiveScreen.BOOKSHELF)
+                            activeEditingQuestion = null
+                            configuringNotebook = null
+                            selectedTagFilter = "All"
+                            screenStack = listOf(ActiveScreen.BOOKSHELF)
+                            return@withLock
+                        }
+
+                        val validIds = withContext(Dispatchers.IO) {
+                            db.dao().getAllWorkspaces().map { it.id }.toSet()
+                        }
+                        val existingTabIds = withContext(Dispatchers.IO) {
+                            openTabItems.mapNotNull { tab ->
+                                if (db.dao().getNotebookById(tab.notebook.id) != null) tab.notebook.id else null
+                            }.toSet()
+                        }
+                        openTabItems = openTabItems.filter {
+                            it.notebook.workspaceId in validIds && it.notebook.id in existingTabIds
+                        }.distinctBy { it.notebook.id }
+                        recentPageItems = recentPageItems
+                            .filter { it.notebook.workspaceId in validIds }
+                            .distinctBy { "${it.notebook.id}:${it.page.id}" }
+                        val currentId = activeNotebookId
+                        if (currentId != null) {
+                            val exists = withContext(Dispatchers.IO) {
+                                db.dao().getNotebookById(currentId) != null
+                            }
+                            if (!exists) {
+                                activeNotebookId = null
+                                activeEditingQuestion = null
+                                configuringNotebook = null
+                                if (screenStack.lastOrNull() == ActiveScreen.WORKSPACE) {
+                                    screenStack = listOf(ActiveScreen.BOOKSHELF)
+                                }
                             }
                         }
                     }
@@ -297,7 +414,9 @@ class MainActivity : ComponentActivity() {
                 val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner) {
                     val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                            hasCompletedInitialLaunch
+                        ) {
                             coroutineScope.launch { rescanCurrentWorkspace() }
                         }
                     }
@@ -317,6 +436,19 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     rescanCurrentWorkspace()
+                    // Restore the workspace screen only after disk validation
+                    // confirmed the notebook still exists.
+                    if (initialActiveId != null) {
+                        val stillExists = withContext(Dispatchers.IO) {
+                            db.dao().getNotebookById(initialActiveId) != null
+                        }
+                        if (stillExists) {
+                            activeNotebookId = initialActiveId
+                            activePageIndex = initialTabState.activePageIndex.coerceAtLeast(0)
+                            screenStack = listOf(ActiveScreen.BOOKSHELF, ActiveScreen.WORKSPACE)
+                        }
+                    }
+                    hasCompletedInitialLaunch = true
                 }
 
                 fun navigateTo(screen: ActiveScreen) {
@@ -391,10 +523,24 @@ class MainActivity : ComponentActivity() {
                             details = withContext(Dispatchers.IO) { db.dao().getNotebookDetails(docId) }
                         }
 
-                        val chapters = details?.pages
-                            ?.filter { it.parentId == null }
-                            ?.sortedWith(compareBy({ it.position }, { it.id }))
-                            ?: emptyList()
+                        val resolvedDetails = details
+                        if (resolvedDetails == null) {
+                            // The book was deleted from disk / its workspace is
+                            // gone; remove the dead tab instead of opening an
+                            // empty workspace screen.
+                            openTabItems = openTabItems.filterNot { it.notebook.id == docId }
+                            if (activeNotebookId == docId) {
+                                activeNotebookId = null
+                                if (screenStack.lastOrNull() == ActiveScreen.WORKSPACE) {
+                                    screenStack = listOf(ActiveScreen.BOOKSHELF)
+                                }
+                            }
+                            return@launch
+                        }
+
+                        val chapters = resolvedDetails.pages
+                            .filter { it.parentId == null }
+                            .sortedWith(compareBy({ it.position }, { it.id }))
                         val safeIndex = pageIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
                         val page = chapters.getOrNull(safeIndex)
                         val now = System.currentTimeMillis()

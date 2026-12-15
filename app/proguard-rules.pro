@@ -8,10 +8,12 @@
 -keep class com.esper.android.data.local.** { *; }
 -keep class com.esper.android.data.remote.** { *; }
 -keep class com.esper.android.data.sync.** { *; }
+-keep class com.esper.android.data.export.** { *; }
+-keep class com.esper.android.data.vault.** { *; }
+-keep class com.esper.android.MainActivity$Persisted* { *; }
 
 # Gson reflection
--keepattributes Signature
--keepattributes *Annotation*
+-keepattributes Signature, InnerClasses, EnclosingMethod, *Annotation*
 -keepclassmembers class * {
     @com.google.gson.annotations.SerializedName <fields>;
 }

@@ -367,6 +367,18 @@ object CoverImageHelper {
 
             trimmed.startsWith("data:", ignoreCase = true) -> decodeDataUriToBytes(trimmed)
 
+            trimmed.startsWith("file://", ignoreCase = true) -> {
+                val path = try {
+                    java.net.URI(trimmed).path
+                } catch (_: Exception) {
+                    trimmed.substring(7)
+                }
+                path?.takeIf { it.isNotBlank() }
+                    ?.let { java.io.File(it) }
+                    ?.takeIf { it.exists() && it.canRead() }
+                    ?.readBytes()
+            }
+
             trimmed.startsWith("PHN2") -> decodeBase64(trimmed)
 
             trimmed.contains("<svg", ignoreCase = true) -> trimmed.toByteArray(Charsets.UTF_8)

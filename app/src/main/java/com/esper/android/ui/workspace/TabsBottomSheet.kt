@@ -58,7 +58,9 @@ fun TabsBottomSheet(
     onNewTabClick: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sortedTabs = remember(openTabs) { openTabs.sortedByDescending { it.lastOpenedAt } }
+    val sortedTabs = remember(openTabs) {
+        openTabs.sortedByDescending { it.lastOpenedAt }.distinctBy { it.notebook.id }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,

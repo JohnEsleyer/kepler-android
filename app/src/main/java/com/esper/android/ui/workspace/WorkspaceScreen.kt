@@ -100,6 +100,14 @@ fun WorkspaceScreen(
         pages.filter { it.parentId != null }.associateBy { it.id }
     }
 
+    // If chapters were deleted on disk while a tab remembered a higher index,
+    // clamp to a valid chapter instead of rendering an empty workspace.
+    LaunchedEffect(chapters.size) {
+        if (chapters.isNotEmpty() && activePageIndex > chapters.lastIndex) {
+            onSelectPage(chapters.lastIndex)
+        }
+    }
+
     // Navigation breadcrumbs stack for Notion-style subpages (kepler-page://<id>)
     var subpageStack by remember { mutableStateOf(listOf<String>()) }
     val currentSubpageId = subpageStack.lastOrNull()
@@ -462,12 +470,19 @@ fun WorkspaceScreen(
                                                 }
                                                 webChromeClient = WebChromeClient()
                                                 webViewClient = WebViewClient()
+                                                tag = canvas.payloadJson
                                                 loadDataWithBaseURL("https://localhost/", canvas.payloadJson, "text/html", "UTF-8", null)
                                                 simWebView = this
                                             }
                                         },
                                         update = { wv ->
-                                            wv.loadDataWithBaseURL("https://localhost/", canvas.payloadJson, "text/html", "UTF-8", null)
+                                            // Only reload when the payload actually
+                                            // changed; recomposition would otherwise
+                                            // restart the simulation on every frame.
+                                            if (wv.tag != canvas.payloadJson) {
+                                                wv.tag = canvas.payloadJson
+                                                wv.loadDataWithBaseURL("https://localhost/", canvas.payloadJson, "text/html", "UTF-8", null)
+                                            }
                                         },
                                         modifier = Modifier.fillMaxSize()
                                     )

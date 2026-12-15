@@ -86,7 +86,7 @@ fun QuestionsDrawerContent(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    itemsIndexed(questions, key = { _, q -> q.id }) { idx, q ->
+                    itemsIndexed(questions, key = { idx, q -> "${q.id}_$idx" }) { idx, q ->
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = SpaceBlack,

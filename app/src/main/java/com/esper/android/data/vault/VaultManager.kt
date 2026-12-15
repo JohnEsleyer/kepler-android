@@ -198,7 +198,7 @@ class VaultManager(
      * Merges duplicate workspaces that point to the same folder, keeping the
      * most recently accessed entry and deleting the rest.
      */
-    private suspend fun dedupeWorkspaces() {
+    private suspend fun dedupeWorkspacesLocked() {
         val all = db.dao().getAllWorkspaces().filter { !it.treeUriString.isNullOrBlank() }
         val keptByKey = mutableMapOf<String, String>()
         val keptIdForDeleted = mutableMapOf<String, String>()
@@ -238,7 +238,12 @@ class VaultManager(
             try {
                 val cleanPath = displayPath.removePrefix("file://")
                 val f = File(cleanPath)
-                if (f.exists() && f.isDirectory) return true
+                // A directory that exists but cannot be listed (scoped storage)
+                // must not be treated as accessible direct storage; fall back
+                // to the SAF DocumentFile API instead.
+                if (f.exists() && f.isDirectory && f.canRead() && f.listFiles() != null) {
+                    return true
+                }
                 // Only trust a negative direct-filesystem result for local
                 // providers; other SAF providers (e.g. cloud drives) can have
                 // synthetic paths that do not exist on the local filesystem.
@@ -250,7 +255,9 @@ class VaultManager(
                         (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) ||
                         (f.parentFile?.let { it.exists() && it.canRead() } == true)
                     )
-                if (hasDirectAccess) return false
+                // If the path is genuinely missing, report it missing. If it
+                // exists but is unreadable, let the SAF fallback decide.
+                if (hasDirectAccess && !f.exists()) return false
             } catch (_: Exception) {}
         }
 
@@ -261,7 +268,7 @@ class VaultManager(
             } else {
                 DocumentFile.fromSingleUri(context, uri)
             }
-            doc != null && doc.exists() && doc.isDirectory
+            doc != null && doc.exists() && doc.isDirectory && doc.canRead()
         } catch (_: Exception) {
             false
         }
@@ -272,7 +279,7 @@ class VaultManager(
      * from disk, and clears the active workspace pointer when needed. Crucially,
      * this never recreates the missing directory.
      */
-    private suspend fun pruneMissingWorkspaces() {
+    private suspend fun pruneMissingWorkspacesLocked() {
         val all = db.dao().getAllWorkspaces()
         val activeId = prefs.getString(KEY_ACTIVE_WORKSPACE_ID, null)
         for (ws in all) {
@@ -285,10 +292,10 @@ class VaultManager(
         }
     }
 
-    suspend fun getActiveWorkspace(): WorkspaceEntity? = withContext(Dispatchers.IO) {
+    private suspend fun getActiveWorkspaceLocked(): WorkspaceEntity? {
         // Drop workspaces whose folders no longer exist on disk before picking
         // the active one, so deleted folders never come back into the UI.
-        pruneMissingWorkspaces()
+        pruneMissingWorkspacesLocked()
 
         // Clean up legacy placeholder workspace without a folder uri
         db.dao().getWorkspaceById("default_local_workspace")?.let { legacy ->
@@ -298,7 +305,7 @@ class VaultManager(
         }
 
         // Merge any workspaces that reference the same folder
-        dedupeWorkspaces()
+        dedupeWorkspacesLocked()
 
         val id = prefs.getString(KEY_ACTIVE_WORKSPACE_ID, null)
         var ws = if (!id.isNullOrBlank()) db.dao().getWorkspaceById(id) else null
@@ -314,10 +321,14 @@ class VaultManager(
                 prefs.edit().remove(KEY_ACTIVE_WORKSPACE_ID).apply()
             }
         }
-        ws
+        return ws
     }
 
-    suspend fun setActiveWorkspace(workspaceId: String?) = withContext(Dispatchers.IO) {
+    suspend fun getActiveWorkspace(): WorkspaceEntity? = withContext(Dispatchers.IO) {
+        mutex.withLock { getActiveWorkspaceLocked() }
+    }
+
+    private suspend fun setActiveWorkspaceLocked(workspaceId: String?) {
         if (workspaceId == null) {
             prefs.edit().remove(KEY_ACTIVE_WORKSPACE_ID).apply()
         } else {
@@ -328,49 +339,57 @@ class VaultManager(
         }
     }
 
+    suspend fun setActiveWorkspace(workspaceId: String?) = withContext(Dispatchers.IO) {
+        mutex.withLock { setActiveWorkspaceLocked(workspaceId) }
+    }
+
     suspend fun addWorkspace(name: String, treeUri: Uri): WorkspaceEntity = withContext(Dispatchers.IO) {
-        val newKey = treeKey(treeUri.toString())
+        mutex.withLock {
+            val newKey = treeKey(treeUri.toString())
 
-        // Reuse an existing workspace if this folder was already opened before
-        if (newKey != null) {
-            val existing = db.dao().getAllWorkspaces().firstOrNull { treeKey(it.treeUriString) == newKey }
-            if (existing != null) {
-                val refreshed = existing.copy(
-                    name = name.ifBlank { existing.name },
-                    treeUriString = treeUri.toString(),
-                    lastAccessedAt = System.currentTimeMillis()
-                )
-                db.dao().upsertWorkspace(refreshed)
-                setActiveWorkspace(refreshed.id)
-                return@withContext refreshed
+            // Reuse an existing workspace if this folder was already opened before
+            if (newKey != null) {
+                val existing = db.dao().getAllWorkspaces().firstOrNull { treeKey(it.treeUriString) == newKey }
+                if (existing != null) {
+                    val refreshed = existing.copy(
+                        name = name.ifBlank { existing.name },
+                        treeUriString = treeUri.toString(),
+                        lastAccessedAt = System.currentTimeMillis()
+                    )
+                    db.dao().upsertWorkspace(refreshed)
+                    setActiveWorkspaceLocked(refreshed.id)
+                    return@withLock refreshed
+                }
             }
-        }
 
-        val newId = "ws-" + UUID.randomUUID().toString().take(8)
-        val entity = WorkspaceEntity(
-            id = newId,
-            name = name.ifBlank { "Workspace" },
-            treeUriString = treeUri.toString(),
-            isDefault = false,
-            lastAccessedAt = System.currentTimeMillis()
-        )
-        db.dao().upsertWorkspace(entity)
-        setActiveWorkspace(newId)
-        entity
+            val newId = "ws-" + UUID.randomUUID().toString().take(8)
+            val entity = WorkspaceEntity(
+                id = newId,
+                name = name.ifBlank { "Workspace" },
+                treeUriString = treeUri.toString(),
+                isDefault = false,
+                lastAccessedAt = System.currentTimeMillis()
+            )
+            db.dao().upsertWorkspace(entity)
+            setActiveWorkspaceLocked(newId)
+            entity
+        }
     }
 
     suspend fun removeWorkspace(workspaceId: String) = withContext(Dispatchers.IO) {
-        db.dao().deleteWorkspaceCascade(workspaceId)
-        val active = prefs.getString(KEY_ACTIVE_WORKSPACE_ID, null)
-        if (active == workspaceId) {
-            val remaining = db.dao().getAllWorkspaces().filter { !it.treeUriString.isNullOrBlank() }
-            setActiveWorkspace(remaining.firstOrNull()?.id)
+        mutex.withLock {
+            db.dao().deleteWorkspaceCascade(workspaceId)
+            val active = prefs.getString(KEY_ACTIVE_WORKSPACE_ID, null)
+            if (active == workspaceId) {
+                val remaining = db.dao().getAllWorkspaces().filter { !it.treeUriString.isNullOrBlank() }
+                setActiveWorkspaceLocked(remaining.firstOrNull()?.id)
+            }
         }
     }
 
-    private suspend fun activeRoot(): Node? = withContext(Dispatchers.IO) {
-        val ws = getActiveWorkspace() ?: return@withContext null
-        val uriStr = ws.treeUriString ?: return@withContext null
+    private suspend fun activeRootLocked(): Node? {
+        val ws = getActiveWorkspaceLocked() ?: return null
+        val uriStr = ws.treeUriString ?: return null
 
         // 1. Direct filesystem access (Obsidian mode): allows direct I/O to /storage/emulated/0/...
         val displayPath = WorkspacePathHelper.getDisplayPath(uriStr)
@@ -378,9 +397,10 @@ class VaultManager(
             try {
                 val cleanPath = displayPath.removePrefix("file://")
                 val f = File(cleanPath)
-                // Never recreate a workspace folder that was deleted on disk.
-                if (f.exists() && f.isDirectory) {
-                    return@withContext Node(f.name.ifBlank { ws.name }, file = f, isDirectory = true)
+                // Never recreate a workspace folder that was deleted on disk,
+                // and never use one we cannot actually enumerate.
+                if (f.exists() && f.isDirectory && f.canRead() && f.listFiles() != null) {
+                    return Node(f.name.ifBlank { ws.name }, file = f, isDirectory = true)
                 }
             } catch (_: Exception) {}
         }
@@ -393,8 +413,8 @@ class VaultManager(
             } else {
                 DocumentFile.fromSingleUri(context, uri)
             }
-            if (doc != null && doc.exists() && doc.isDirectory) {
-                return@withContext Node(doc.name ?: ws.name, doc = doc, isDirectory = true)
+            if (doc != null && doc.exists() && doc.isDirectory && doc.canRead()) {
+                return Node(doc.name ?: ws.name, doc = doc, isDirectory = true)
             }
         } catch (_: Exception) {}
 
@@ -402,13 +422,17 @@ class VaultManager(
         if (displayPath.isNotBlank() && displayPath.startsWith("/storage/")) {
             try {
                 val f = File(displayPath)
-                if (f.exists() && f.isDirectory) {
-                    return@withContext Node(f.name.ifBlank { ws.name }, file = f, isDirectory = true)
+                if (f.exists() && f.isDirectory && f.canRead() && f.listFiles() != null) {
+                    return Node(f.name.ifBlank { ws.name }, file = f, isDirectory = true)
                 }
             } catch (_: Exception) {}
         }
 
-        null
+        return null
+    }
+
+    private suspend fun activeRoot(): Node? = withContext(Dispatchers.IO) {
+        mutex.withLock { activeRootLocked() }
     }
 
     // ---------------------------------------------------------- node helpers
@@ -575,34 +599,79 @@ class VaultManager(
     }
 
     /**
-     * Converts a bare cover filename (e.g. `book.cover`) into a data URI for the
-     * local Room database. The on-disk book.json keeps the shared desktop format.
+     * Writes cover bytes into an app-private cache file and returns a
+     * `file://` URI. Keeping large images out of Room avoids SQLite's 2 MB
+     * CursorWindow limit (`SQLiteBlobTooBigException`).
      */
-    private fun resolveCoverImageForDb(bookNode: Node, raw: String?): String? {
+    private fun cacheCoverToFile(bookId: String, bytes: ByteArray): String? {
+        return try {
+            val dir = File(context.filesDir, "covers").apply { mkdirs() }
+            val safeId = safeFileName(bookId)
+            // Drop older cached versions for this book.
+            dir.listFiles()?.forEach { cached ->
+                if (cached.name.startsWith("${safeId}_") && cached.name.endsWith(".cover")) {
+                    cached.delete()
+                }
+            }
+            val name = "${safeId}_${bytes.size}_${bytes.contentHashCode().toUInt()}.cover"
+            val file = File(dir, name)
+            if (!file.exists() || file.length() != bytes.size.toLong()) {
+                file.writeBytes(bytes)
+            }
+            "file://${file.absolutePath}"
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Converts a bare cover filename (e.g. `book.cover`) into a cached file URI
+     * for the local Room database. The on-disk book.json keeps the shared
+     * desktop format and Room never stores multi-megabyte base64 blobs.
+     */
+    private fun resolveCoverImageForDb(bookId: String, bookNode: Node, raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val trimmed = raw.trim()
-        if (trimmed.startsWith("data:", true) ||
-            trimmed.startsWith("http://", true) ||
-            trimmed.startsWith("https://", true)
+        // Large inline payloads must never reach Room. Decode them into the
+        // private cover cache instead, exactly like on-disk cover files.
+        if (trimmed.startsWith("data:", true)) {
+            val bytes = decodeCoverBytes(trimmed) ?: return trimmed
+            return cacheCoverToFile(bookId, bytes) ?: trimmed
+        }
+        if (trimmed.startsWith("http://", true) ||
+            trimmed.startsWith("https://", true) ||
+            trimmed.startsWith("file://", true)
         ) return trimmed
 
         val fileName = if (trimmed.contains('.')) trimmed else BOOK_COVER_FILE
         val coverNode = findChild(bookNode, fileName) ?: return null
         val bytes = readBytes(coverNode) ?: return null
-        val mime = when {
-            bytes.size >= 4 && String(bytes, 0, minOf(bytes.size, 64), Charsets.UTF_8).trimStart().let {
-                it.startsWith("<svg", true) || it.startsWith("<?xml", true)
-            } -> "image/svg+xml"
-            bytes.size >= 8 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte() &&
-                bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte() -> "image/png"
-            bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() &&
-                bytes[2] == 0xFF.toByte() -> "image/jpeg"
-            bytes.size >= 12 && String(bytes, 8, 4, Charsets.US_ASCII) == "WEBP" -> "image/webp"
-            bytes.size >= 6 && String(bytes, 0, 3, Charsets.US_ASCII) == "GIF" -> "image/gif"
-            else -> "image/png"
+        return cacheCoverToFile(bookId, bytes)
+    }
+
+    /**
+     * Resolves the value to store in Room after a book/cover write: remote URLs
+     * stay as-is, while binary covers are read back from `book.cover` and
+     * cached to a private file.
+     */
+    private fun dbCoverForBook(
+        bookId: String,
+        book: Node,
+        diskCover: Any?,
+        fallback: String?
+    ): String? {
+        val label = diskCover as? String
+        if (label != null &&
+            (label.startsWith("http://", true) || label.startsWith("https://", true))
+        ) {
+            return label
         }
-        val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
-        return "data:$mime;base64,$b64"
+        val coverNode = findChild(book, BOOK_COVER_FILE)
+        val bytes = coverNode?.let { readBytes(it) }
+        if (bytes != null) {
+            return cacheCoverToFile(bookId, bytes) ?: fallback
+        }
+        return fallback
     }
 
     // --------------------------------------------------------------- scanning
@@ -610,9 +679,15 @@ class VaultManager(
     suspend fun syncWorkspaceToLocalDatabase() = withContext(Dispatchers.IO) {
         mutex.withLock {
             // Prune workspaces whose folders were removed before scanning.
-            pruneMissingWorkspaces()
-            val ws = getActiveWorkspace() ?: return@withLock
-            val root = activeRoot() ?: return@withLock
+            pruneMissingWorkspacesLocked()
+            val ws = getActiveWorkspaceLocked() ?: return@withLock
+            val root = activeRootLocked()
+            if (root == null) {
+                // The active workspace no longer has a readable folder. Drop
+                // stale state and exit cleanly instead of failing the scan.
+                pruneMissingWorkspacesLocked()
+                return@withLock
+            }
 
             // Keep the entire workspace tree out of the Android gallery.
             if (findChild(root, NO_MEDIA_FILE) == null) {
@@ -635,7 +710,7 @@ class VaultManager(
                     readText(node)?.let { raw ->
                         try {
                             @Suppress("UNCHECKED_CAST")
-                            gson.fromJson(raw, Map::class.java) as Map<String, Any?>
+                            (gson.fromJson(raw, Map::class.java) as? Map<String, Any?>) ?: emptyMap()
                         } catch (_: Exception) {
                             emptyMap()
                         }
@@ -651,7 +726,7 @@ class VaultManager(
                 val preset = (metaMap["coverPreset"] as? String) ?: "celestial"
                 val rawCoverImage = metaMap["coverImage"] as? String
                 // DB stores a renderable data URI; disk keeps the shared "book.cover" format.
-                val coverImage = resolveCoverImageForDb(bookNode, rawCoverImage)
+                val coverImage = resolveCoverImageForDb(bookId, bookNode, rawCoverImage)
                 // For freshly generated book.json files keep the canonical extensionless name.
                 val diskCoverImage = rawCoverImage
                     ?: if (findChild(bookNode, BOOK_COVER_FILE) != null) BOOK_COVER_FILE else null
@@ -786,7 +861,7 @@ class VaultManager(
     // ---------------------------------------------------------------- books
 
     private suspend fun findBook(notebookId: String): Node? = withContext(Dispatchers.IO) {
-        val root = activeRoot() ?: return@withContext null
+        val root = activeRootLocked() ?: return@withContext null
         listChildren(root)
             .filter { it.isDirectory && !it.name.startsWith(".") }
             .firstOrNull { bookIdOf(it) == notebookId }
@@ -797,7 +872,7 @@ class VaultManager(
         return try {
             val map = meta?.let {
                 @Suppress("UNCHECKED_CAST")
-                gson.fromJson(it, Map::class.java) as Map<String, Any?>
+                gson.fromJson(it, Map::class.java) as? Map<String, Any?>
             }
             (map?.get("id") as? String)?.takeIf { it.isNotBlank() } ?: derivedBookId(book.name)
         } catch (_: Exception) {
@@ -984,7 +1059,7 @@ class VaultManager(
 
     suspend fun scanOrphanSubpages(): List<OrphanScanResult> = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val root = activeRoot() ?: return@withLock emptyList()
+            val root = activeRootLocked() ?: return@withLock emptyList()
             val books = listChildren(root).filter { it.isDirectory && !it.name.startsWith(".") }
             val results = mutableListOf<OrphanScanResult>()
 
@@ -1042,8 +1117,8 @@ class VaultManager(
         coverImage: String?
     ): NotebookEntity? = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val ws = getActiveWorkspace() ?: return@withLock null
-            val root = activeRoot() ?: return@withLock null
+            val ws = getActiveWorkspaceLocked() ?: return@withLock null
+            val root = activeRootLocked() ?: return@withLock null
             val folderName = uniqueBookFolderName(root, title)
             val book = createDirectory(root, folderName) ?: return@withLock null
             val chaptersDir = createDirectory(book, CHAPTERS_DIR) ?: book
@@ -1053,6 +1128,7 @@ class VaultManager(
             val bookId = "book-" + UUID.randomUUID().toString().take(8)
             val now = System.currentTimeMillis()
             val diskCover = persistCoverOnDisk(book, coverImage)
+            val dbCover = dbCoverForBook(bookId, book, diskCover, coverImage)
             val meta = linkedMapOf<String, Any?>(
                 "id" to bookId,
                 "title" to title,
@@ -1079,7 +1155,7 @@ class VaultManager(
                 ownerSub = "local_vault",
                 visibility = "public",
                 coverPreset = preset,
-                coverImage = coverImage,
+                coverImage = dbCover,
                 showTitleOnCover = true,
                 tagsCsv = tags,
                 createdAt = now,
@@ -1124,6 +1200,17 @@ class VaultManager(
                     android.util.Base64.decode(payload, android.util.Base64.DEFAULT)
                 } else {
                     Uri.decode(payload).toByteArray(Charsets.UTF_8)
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (trimmed.startsWith("file://", ignoreCase = true)) {
+            return try {
+                val path = Uri.parse(trimmed).path
+                if (path.isNullOrBlank()) null else {
+                    val file = File(path)
+                    if (file.exists() && file.canRead()) file.readBytes() else null
                 }
             } catch (_: Exception) {
                 null
@@ -1178,6 +1265,7 @@ class VaultManager(
                 ?.let { readMetaMap(it) }
                 ?: linkedMapOf()
             val diskCover = persistCoverOnDisk(book, coverImage)
+            val dbCover = dbCoverForBook(notebook.id, book, diskCover, coverImage)
             meta["id"] = notebook.id
             meta["title"] = title
             meta["description"] = description
@@ -1192,7 +1280,7 @@ class VaultManager(
                 description = description,
                 tagsCsv = tags,
                 coverPreset = preset,
-                coverImage = coverImage,
+                coverImage = dbCover,
                 showTitleOnCover = showTitleOnCover,
                 updatedAt = now
             )
@@ -1282,8 +1370,8 @@ class VaultManager(
 
     suspend fun importBook(imported: ImportedBook) = withContext(Dispatchers.IO) {
         mutex.withLock {
-            val ws = getActiveWorkspace() ?: return@withLock
-            val root = activeRoot() ?: return@withLock
+            val ws = getActiveWorkspaceLocked() ?: return@withLock
+            val root = activeRootLocked() ?: return@withLock
             val folderName = uniqueBookFolderName(root, imported.title)
             val book = createDirectory(root, folderName) ?: return@withLock
             val now = System.currentTimeMillis()
@@ -1337,8 +1425,8 @@ class VaultManager(
         syncWorkspaceToLocalDatabase()
     }
 
-    fun exportToDownloads(): String {
-        val root = kotlinx.coroutines.runBlocking { activeRoot() }
+    suspend fun exportToDownloads(): String = withContext(Dispatchers.IO) {
+        val root = activeRoot()
             ?: throw IllegalStateException("No active workspace folder selected")
 
         val fileName = "kepler-workspace-${System.currentTimeMillis() / 1000}.zip"
@@ -1362,7 +1450,7 @@ class VaultManager(
         ZipOutputStream(outputStream).use { zip ->
             writeZipNode(root, zip, "")
         }
-        return fileName
+        fileName
     }
 
     private fun writeZipNode(parent: Node, zip: ZipOutputStream, prefix: String) {
@@ -1396,9 +1484,10 @@ class VaultManager(
 
     private fun parseQuestions(raw: String, bookId: String): List<QuestionEntity> {
         return try {
-            val type = object : TypeToken<List<Map<String, Any?>>>() {}.type
-            val list: List<Map<String, Any?>> = gson.fromJson(raw, type) ?: emptyList()
-            list.mapIndexed { idx, q ->
+            val type = object : TypeToken<List<Map<String, Any?>?>>() {}.type
+            val list: List<Map<String, Any?>?> = gson.fromJson(raw, type) ?: emptyList()
+            list.mapIndexedNotNull { idx, q ->
+                if (q == null) return@mapIndexedNotNull null
                 QuestionEntity(
                     id = (q["id"] as? String)?.takeIf { it.isNotBlank() } ?: "q-$bookId-$idx",
                     notebookId = bookId,

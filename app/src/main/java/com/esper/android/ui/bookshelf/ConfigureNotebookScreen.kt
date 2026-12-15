@@ -72,11 +72,13 @@ fun ConfigureNotebookScreen(
     // A base64 data URI can be several MB long. Never put it inside an
     // OutlinedTextField: Compose text layout / IME Binder IPC will crash.
     val initialIsDataImage = notebook.coverImage?.startsWith("data:", ignoreCase = true) == true
+    val initialIsFileImage = notebook.coverImage?.startsWith("file://", ignoreCase = true) == true
+    val initialIsInternalImage = initialIsDataImage || initialIsFileImage
     var binaryCoverUri by remember(notebook.id) {
-        mutableStateOf(if (initialIsDataImage) notebook.coverImage else null)
+        mutableStateOf(if (initialIsInternalImage) notebook.coverImage else null)
     }
     var coverImageInput by remember(notebook.id) {
-        mutableStateOf(if (initialIsDataImage) "" else (notebook.coverImage ?: ""))
+        mutableStateOf(if (initialIsInternalImage) "" else (notebook.coverImage ?: ""))
     }
     var showTitleOnCover by remember { mutableStateOf(notebook.showTitleOnCover) }
     var isCopiedPrompt by remember { mutableStateOf(false) }
