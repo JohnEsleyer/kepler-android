@@ -30,6 +30,8 @@ object LexicalParser {
     private val fenceRegex = Regex("""^(`{3,}|~{3,})(.*)$""")
     private val headingRegex = Regex("""^(#{1,6})\s+(.*)$""")
     private val subpageBlockRegex = Regex("""^\[([^\]]+)\]\(kepler-page:\/\/([a-zA-Z0-9_\-]+)\)$""")
+    private val BARE_MATH_ENV_REGEX =
+        Regex("""^\\begin\{(equation\*?|align\*?|gather\*?|multline\*?|eqnarray\*?|split|aligned|alignedat|gathered|cases|matrix|pmatrix|bmatrix|vmatrix|Vmatrix|array)\}""")
 
     /**
      * One open list level. [indent] is the source column of the marker, not the
@@ -132,10 +134,32 @@ object LexicalParser {
             }
 
             // ------------------------------------------------------ math block
-            if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
+            val bareMathEnv = BARE_MATH_ENV_REGEX.find(trimmed)
+                ?.takeIf { it.range.first == 0 }
+                ?.groupValues?.getOrNull(1)
+            if (trimmed.startsWith("$$") || trimmed.startsWith("\\[") || bareMathEnv != null) {
+                val start = i
+                if (bareMathEnv != null) {
+                    val endTag = "\\end{$bareMathEnv}"
+                    val body = mutableListOf<String>()
+                    while (i < lines.size) {
+                        body += lines[i].trimEnd()
+                        if (lines[i].contains(endTag)) break
+                        i++
+                    }
+                    val end = i.coerceAtMost(lines.size - 1)
+                    blocks += LexicalMathBlockNode(
+                        key = "block_${blocks.size}",
+                        latex = body.joinToString("\n").trim('\n'),
+                        lineStart = start,
+                        lineEnd = end
+                    )
+                    if (i < lines.size) i++
+                    listStack.clear()
+                    continue
+                }
                 val openPrefix = if (trimmed.startsWith("$$")) "$$" else "\\["
                 val closer = if (openPrefix == "$$") "$$" else "\\]"
-                val start = i
                 val body = mutableListOf<String>()
                 val afterOpen = trimmed.removePrefix(openPrefix)
 

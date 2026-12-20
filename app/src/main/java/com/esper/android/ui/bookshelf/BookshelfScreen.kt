@@ -49,6 +49,7 @@ enum class BookSortOption(val label: String) {
     OLDEST_CREATED("Oldest Created"),
     RECENTLY_UPDATED("Recently Updated"),
     OLDEST_UPDATED("Oldest Updated"),
+    RECENTLY_OPENED("Recently Opened"),
     TITLE_AZ("Title (A-Z)"),
     TITLE_ZA("Title (Z-A)")
 }
@@ -69,8 +70,11 @@ fun BookshelfScreen(
     onToggleBookmark: (String) -> Unit = {},
     onClearAllBookmarks: () -> Unit = {},
     onSelectWorkspace: (String) -> Unit,
-    onCloseWorkspace: (String) -> Unit,
     onOpenFolderWorkspace: () -> Unit,
+    rootName: String = "",
+    rootPath: String = "",
+    onCreateWorkspace: (String) -> Unit = {},
+    onOpenTransfer: () -> Unit = {},
     onOpenAllTagsScreen: () -> Unit,
     onOpenTabsScreen: () -> Unit,
     onOpenSettingsScreen: () -> Unit,
@@ -83,8 +87,9 @@ fun BookshelfScreen(
 
     var searchQuery by remember { mutableStateOf("") }
     var bookToDelete by remember { mutableStateOf<NotebookEntity?>(null) }
-    var workspaceToClose by remember { mutableStateOf<WorkspaceEntity?>(null) }
     var showClearBookmarksConfirm by remember { mutableStateOf(false) }
+    var showCreateWorkspaceDialog by remember { mutableStateOf(false) }
+    var newWorkspaceName by remember { mutableStateOf("") }
     var currentSort by remember { mutableStateOf(BookSortOption.RECENTLY_CREATED) }
     var sortDropdownExpanded by remember { mutableStateOf(false) }
 
@@ -102,6 +107,7 @@ fun BookshelfScreen(
             BookSortOption.OLDEST_UPDATED -> notebooks.sortedBy {
                 if (it.notesUpdatedAt > 0L) it.notesUpdatedAt else it.updatedAt
             }
+            BookSortOption.RECENTLY_OPENED -> notebooks.sortedByDescending { it.lastOpenedAt }
             BookSortOption.TITLE_AZ -> notebooks.sortedWith(
                 compareBy(String.CASE_INSENSITIVE_ORDER) { it.title }
             )
@@ -150,36 +156,56 @@ fun BookshelfScreen(
                 modifier = Modifier.width(320.dp)
             ) {
                 Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .padding(vertical = 8.dp)
                     ) {
-                        Text(
-                            text = "Workspaces",
-                            color = IndigoGlow,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp
-                        )
-                        IconButton(
-                            onClick = {
-                                coroutineScope.launch { drawerState.close() }
-                                onOpenFolderWorkspace()
-                            },
-                            modifier = Modifier.size(32.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                Icons.Default.CreateNewFolder,
-                                contentDescription = "Open Folder as Workspace",
-                                tint = EmeraldSync
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "ROOT DIRECTORY",
+                                    color = TextMuted,
+                                    fontSize = 10.sp,
+                                    letterSpacing = 1.sp
+                                )
+                                Text(
+                                    text = rootName.ifBlank { "No root selected" },
+                                    color = if (rootName.isBlank()) RoseRuby else IndigoGlow,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (rootPath.isNotBlank()) {
+                                    Text(
+                                        text = rootPath,
+                                        color = TextMuted,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            TextButton(
+                                onClick = {
+                                    coroutineScope.launch { drawerState.close() }
+                                    onOpenFolderWorkspace()
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("Change", color = EmeraldSync, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
 
                     Text(
-                        text = "Workspaces are ordinary folders containing Markdown chapters.",
+                        text = "Every non-hidden subfolder in the root directory automatically becomes a workspace.",
                         color = TextMuted,
                         fontSize = 11.sp,
                         modifier = Modifier.padding(bottom = 12.dp)
@@ -188,7 +214,22 @@ fun BookshelfScreen(
                     HorizontalDivider(color = BorderSlate, thickness = 1.dp)
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    if (workspaces.isEmpty()) {
+                    if (rootName.isBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.FolderOff, contentDescription = null, tint = TextMuted, modifier = Modifier.size(36.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text("No root directory", color = TextSecondary, fontSize = 13.sp)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text("Select a root directory first", color = TextMuted, fontSize = 11.sp)
+                            }
+                        }
+                    } else if (workspaces.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -200,7 +241,7 @@ fun BookshelfScreen(
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Text("No workspaces yet", color = TextSecondary, fontSize = 13.sp)
                                 Spacer(modifier = Modifier.height(4.dp))
-                                Text("Open a folder to start", color = TextMuted, fontSize = 11.sp)
+                                Text("Create one below or add a folder to the root", color = TextMuted, fontSize = 11.sp)
                             }
                         }
                     } else {
@@ -252,17 +293,6 @@ fun BookshelfScreen(
                                                 )
                                             }
                                         }
-                                        IconButton(
-                                            onClick = { workspaceToClose = ws },
-                                            modifier = Modifier.size(28.dp)
-                                        ) {
-                                            Icon(
-                                                Icons.Default.Close,
-                                                contentDescription = "Close Workspace",
-                                                tint = TextMuted,
-                                                modifier = Modifier.size(15.dp)
-                                            )
-                                        }
                                         if (isSelected) {
                                             Icon(Icons.Default.Check, contentDescription = "Active", tint = EmeraldSync, modifier = Modifier.size(16.dp))
                                         }
@@ -276,12 +306,30 @@ fun BookshelfScreen(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.FolderOpen, contentDescription = null, tint = EmeraldSync) },
-                        label = { Text("Open Folder as Workspace", color = TextPrimary) },
+                        icon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = EmeraldSync) },
+                        label = { Text("New Workspace", color = TextPrimary) },
+                        selected = false,
+                        onClick = {
+                            coroutineScope.launch {
+                                drawerState.close()
+                                if (rootName.isBlank()) {
+                                    onOpenFolderWorkspace()
+                                } else {
+                                    newWorkspaceName = ""
+                                    showCreateWorkspaceDialog = true
+                                }
+                            }
+                        },
+                        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent)
+                    )
+
+                    NavigationDrawerItem(
+                        icon = { Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = IndigoGlow) },
+                        label = { Text("Transfer State Over LAN", color = TextPrimary) },
                         selected = false,
                         onClick = {
                             coroutineScope.launch { drawerState.close() }
-                            onOpenFolderWorkspace()
+                            onOpenTransfer()
                         },
                         colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent)
                     )
@@ -394,9 +442,8 @@ fun BookshelfScreen(
                     .padding(innerPadding)
                     .background(SpaceBlack)
             ) {
-                // Check if a workspace is selected
-                if (activeWorkspace == null) {
-                    // Empty state: No workspace selected
+                // Root directory must be configured before any workspace exists.
+                if (rootName.isBlank()) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -432,7 +479,7 @@ fun BookshelfScreen(
                                 }
 
                                 Text(
-                                    text = "No Workspace Selected",
+                                    text = "Choose a Root Directory",
                                     color = TextPrimary,
                                     fontSize = 19.sp,
                                     fontWeight = FontWeight.Bold,
@@ -440,7 +487,7 @@ fun BookshelfScreen(
                                 )
 
                                 Text(
-                                    text = "Kepler is an offline, folder-backed notebook workspace. Open any folder on your device to read, write, and manage your books.",
+                                    text = "Kepler keeps all of your workspaces inside one root directory. Every non-hidden subfolder in it automatically becomes a workspace.",
                                     color = TextSecondary,
                                     fontSize = 13.sp,
                                     lineHeight = 19.sp,
@@ -459,7 +506,79 @@ fun BookshelfScreen(
                                 ) {
                                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Open Workspace Folder", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                    Text("Select Root Directory", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                }
+                            }
+                        }
+                    }
+                } else if (activeWorkspace == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Card(
+                            shape = RoundedCornerShape(20.dp),
+                            colors = CardDefaults.cardColors(containerColor = CosmicSlate),
+                            border = BorderStroke(1.dp, BorderSlate),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(28.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(64.dp)
+                                        .clip(CircleShape)
+                                        .background(IndigoAccent.copy(alpha = 0.15f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.CreateNewFolder,
+                                        contentDescription = null,
+                                        tint = IndigoAccent,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
+
+                                Text(
+                                    text = "No Workspaces Yet",
+                                    color = TextPrimary,
+                                    fontSize = 19.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+
+                                Text(
+                                    text = "Root: $rootName\nCreate a workspace folder inside your root directory, or add a folder to it on disk.",
+                                    color = TextSecondary,
+                                    fontSize = 13.sp,
+                                    lineHeight = 19.sp,
+                                    textAlign = TextAlign.Center
+                                )
+
+                                Button(
+                                    onClick = {
+                                        newWorkspaceName = ""
+                                        showCreateWorkspaceDialog = true
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = IndigoAccent),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(46.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("New Workspace", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                }
+                                TextButton(onClick = onOpenFolderWorkspace) {
+                                    Text("Change Root Directory", color = IndigoGlow, fontSize = 12.sp)
                                 }
                             }
                         }
@@ -476,7 +595,7 @@ fun BookshelfScreen(
                     // First 5 tags, plus "..." button if there are more
                     val maxVisibleQuickTags = 5
                     val visibleTags = remember(extractedTags) {
-                        listOf("All", "Bookmarks") + extractedTags.take(maxVisibleQuickTags)
+                        listOf("All", "Bookmarks", "Recently Opened") + extractedTags.take(maxVisibleQuickTags)
                     }
                     val hasMoreTags = extractedTags.size > maxVisibleQuickTags
 
@@ -870,16 +989,54 @@ fun BookshelfScreen(
             )
         }
 
-        workspaceToClose?.let { ws ->
-            ConfirmDeleteDialog(
-                title = "Close Workspace",
-                message = "Remove \u201C${ws.name}\u201D from your workspaces list? The folder and its books will remain on disk.",
-                confirmText = "Remove",
-                onConfirm = {
-                    onCloseWorkspace(ws.id)
-                    workspaceToClose = null
+        if (showCreateWorkspaceDialog) {
+            AlertDialog(
+                onDismissRequest = { showCreateWorkspaceDialog = false },
+                containerColor = CosmicSlate,
+                title = { Text("New Workspace", color = TextPrimary, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column {
+                        Text(
+                            "Create a folder inside \"$rootName\" to use as a workspace.",
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = newWorkspaceName,
+                            onValueChange = { newWorkspaceName = it },
+                            singleLine = true,
+                            label = { Text("Workspace name", color = TextMuted) },
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary,
+                                focusedBorderColor = IndigoGlow,
+                                unfocusedBorderColor = BorderSlate,
+                                cursorColor = IndigoGlow
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                 },
-                onDismiss = { workspaceToClose = null }
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            val name = newWorkspaceName.trim()
+                            if (name.isNotEmpty()) {
+                                onCreateWorkspace(name)
+                                showCreateWorkspaceDialog = false
+                            }
+                        },
+                        enabled = newWorkspaceName.isNotBlank()
+                    ) {
+                        Text("Create", color = IndigoGlow, fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showCreateWorkspaceDialog = false }) {
+                        Text("Cancel", color = TextSecondary)
+                    }
+                }
             )
         }
     }

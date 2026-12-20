@@ -12,7 +12,7 @@ import com.esper.android.data.model.*
         CanvasEntity::class,
         QuestionEntity::class
     ],
-    version = 8,
+    version = 9,
     exportSchema = true
 )
 abstract class EsperDatabase : RoomDatabase() {

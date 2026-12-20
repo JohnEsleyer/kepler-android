@@ -16,6 +16,9 @@ object BookshelfFiltering {
         if (tagFilter.equals("Bookmarks", ignoreCase = true)) {
             return bookmarkIds.contains(book.id)
         }
+        if (tagFilter.equals("Recently Opened", ignoreCase = true)) {
+            return book.lastOpenedAt > 0L
+        }
         return matchesTag(book.tagsCsv, tagFilter)
     }
 

@@ -25,7 +25,9 @@ data class NotebookEntity(
     val tagsCsv: String = "",
     @ColumnInfo(defaultValue = "0") val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    @ColumnInfo(defaultValue = "0") val notesUpdatedAt: Long = 0L
+    @ColumnInfo(defaultValue = "0") val notesUpdatedAt: Long = 0L,
+    @ColumnInfo(defaultValue = "0") val lastOpenedAt: Long = 0L,
+    @ColumnInfo(defaultValue = "'{}'") val chapterDefaultViewsJson: String = "{}"
 )
 
 @Entity(

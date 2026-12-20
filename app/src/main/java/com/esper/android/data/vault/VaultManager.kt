@@ -149,6 +149,7 @@ class VaultManager(
 
     companion object {
         const val KEY_ACTIVE_WORKSPACE_ID = "active_workspace_id"
+        const val KEY_ROOT_URI = "root_tree_uri"
         const val BOOK_META_FILE = "book.json"
         const val QUESTIONS_FILE = "questions.json"
         const val VISUALS_DIR = "visuals"
@@ -384,6 +385,148 @@ class VaultManager(
                 val remaining = db.dao().getAllWorkspaces().filter { !it.treeUriString.isNullOrBlank() }
                 setActiveWorkspaceLocked(remaining.firstOrNull()?.id)
             }
+        }
+    }
+
+    // ------------------------------------------------------- root directory
+
+    fun getRootUriString(): String? = prefs.getString(KEY_ROOT_URI, null)
+
+    fun getRootName(): String {
+        val rootUriStr = getRootUriString() ?: return ""
+        val display = WorkspacePathHelper.getDisplayPath(rootUriStr)
+        if (display.isNotBlank()) return File(display).name
+        return try {
+            val uri = Uri.parse(rootUriStr)
+            val doc = if (DocumentsContract.isTreeUri(uri)) DocumentFile.fromTreeUri(context, uri)
+            else DocumentFile.fromSingleUri(context, uri)
+            doc?.name ?: ""
+        } catch (_: Exception) { "" }
+    }
+
+    fun getRootDisplayPath(): String {
+        val uriStr = getRootUriString() ?: return ""
+        return WorkspacePathHelper.getDisplayPath(uriStr)
+    }
+
+    private fun rootNodeLocked(): Node? {
+        val uriStr = getRootUriString() ?: return null
+        val display = WorkspacePathHelper.getDisplayPath(uriStr)
+        if (display.isNotBlank() && (display.startsWith("/") || display.startsWith("file:"))) {
+            try {
+                val f = File(display.removePrefix("file://"))
+                if (f.exists() && f.isDirectory && f.canRead() && f.listFiles() != null) {
+                    return Node(f.name.ifBlank { "Root" }, file = f, isDirectory = true)
+                }
+            } catch (_: Exception) {}
+        }
+        return try {
+            val uri = Uri.parse(uriStr)
+            val doc = if (DocumentsContract.isTreeUri(uri)) DocumentFile.fromTreeUri(context, uri)
+            else DocumentFile.fromSingleUri(context, uri)
+            if (doc != null && doc.exists() && doc.isDirectory && doc.canRead()) {
+                Node(doc.name ?: "Root", doc = doc, isDirectory = true)
+            } else null
+        } catch (_: Exception) { null }
+    }
+
+    private fun workspaceUriForChild(uriStr: String, child: Node): String {
+        if (child.file != null) return Uri.fromFile(child.file).toString()
+        val docUri = child.doc?.uri ?: return ""
+        return try {
+            val rootUri = Uri.parse(uriStr)
+            if (DocumentsContract.isTreeUri(rootUri)) {
+                val docId = DocumentsContract.getDocumentId(docUri)
+                DocumentsContract.buildTreeDocumentUri(rootUri.authority, docId).toString()
+            } else docUri.toString()
+        } catch (_: Exception) { docUri.toString() }
+    }
+
+    /**
+     * Enumerates all non-hidden direct subfolders of the configured root
+     * directory; each one automatically becomes a workspace. Workspaces that
+     * are no longer direct subfolders of the root are removed.
+     */
+    private suspend fun syncWorkspacesFromRootLocked() {
+        val uriStr = getRootUriString() ?: return
+        val root = rootNodeLocked() ?: return
+        val children = listChildren(root)
+            .filter { it.isDirectory && !it.name.startsWith(".") }
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+
+        val foundWorkspaces = mutableListOf<WorkspaceEntity>()
+        for (child in children) {
+            val wsUri = workspaceUriForChild(uriStr, child)
+            if (wsUri.isBlank()) continue
+            val key = treeKey(wsUri) ?: continue
+            val existing = db.dao().getAllWorkspaces().firstOrNull { treeKey(it.treeUriString) == key }
+            val id = existing?.id ?: ("ws-" + UUID.nameUUIDFromBytes(key.toByteArray(Charsets.UTF_8)).toString().take(8))
+            val entity = WorkspaceEntity(
+                id = id,
+                name = child.name,
+                treeUriString = wsUri,
+                isDefault = existing?.isDefault ?: false,
+                lastAccessedAt = existing?.lastAccessedAt ?: 0L
+            )
+            db.dao().upsertWorkspace(entity)
+            foundWorkspaces.add(entity)
+        }
+
+        val keepKeys = foundWorkspaces.mapNotNull { treeKey(it.treeUriString) }.toSet()
+        val all = db.dao().getAllWorkspaces()
+        for (ws in all) {
+            val key = treeKey(ws.treeUriString)
+            if (key == null || key !in keepKeys) {
+                db.dao().deleteWorkspaceCascade(ws.id)
+            }
+        }
+        val activeId = prefs.getString(KEY_ACTIVE_WORKSPACE_ID, null)
+        if (activeId == null || foundWorkspaces.none { it.id == activeId }) {
+            if (foundWorkspaces.isNotEmpty()) setActiveWorkspaceLocked(foundWorkspaces.first().id)
+            else prefs.edit().remove(KEY_ACTIVE_WORKSPACE_ID).apply()
+        }
+    }
+
+    /**
+     * Sets the root directory. Requires a persistable URI permission to have
+     * been taken by the caller. All existing workspaces not under the new root
+     * are removed from the database (their folders on disk are untouched).
+     */
+    suspend fun setRootDirectory(uri: Uri): WorkspaceEntity? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            prefs.edit().putString(KEY_ROOT_URI, uri.toString()).apply()
+            syncWorkspacesFromRootLocked()
+            val all = db.dao().getAllWorkspaces().filter { !it.treeUriString.isNullOrBlank() }
+            val activeId = prefs.getString(KEY_ACTIVE_WORKSPACE_ID, null)
+            val active = all.firstOrNull { it.id == activeId } ?: all.firstOrNull()
+            if (active != null) setActiveWorkspaceLocked(active.id)
+            active
+        }
+    }
+
+    suspend fun clearRootDirectory() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            prefs.edit().remove(KEY_ROOT_URI).remove(KEY_ACTIVE_WORKSPACE_ID).apply()
+        }
+    }
+
+    /**
+     * Creates a new workspace folder directly under the root directory.
+     * A root directory must be selected first.
+     */
+    suspend fun createWorkspace(name: String): WorkspaceEntity? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val uriStr = getRootUriString() ?: return@withLock null
+            val root = rootNodeLocked() ?: return@withLock null
+            val clean = safeFileName(name).replace(Regex("[\\/:*?\"<>|\\s]+"), "_").trim('_', '.')
+            if (clean.isBlank()) return@withLock null
+            val created = createDirectory(root, clean) ?: findChild(root, clean)?.takeIf { it.isDirectory } ?: return@withLock null
+            syncWorkspacesFromRootLocked()
+            val wsUri = workspaceUriForChild(uriStr, created)
+            val key = treeKey(wsUri)
+            val ws = db.dao().getAllWorkspaces().firstOrNull { key != null && treeKey(it.treeUriString) == key }
+            if (ws != null) setActiveWorkspaceLocked(ws.id)
+            ws
         }
     }
 
@@ -678,6 +821,9 @@ class VaultManager(
 
     suspend fun syncWorkspaceToLocalDatabase() = withContext(Dispatchers.IO) {
         mutex.withLock {
+            // Re-enumerate workspaces from the root directory on every scan so
+            // new subfolders appear and removed ones disappear automatically.
+            syncWorkspacesFromRootLocked()
             // Prune workspaces whose folders were removed before scanning.
             pruneMissingWorkspacesLocked()
             val ws = getActiveWorkspaceLocked() ?: return@withLock
@@ -741,6 +887,10 @@ class VaultManager(
                     ?: 0L
                 val createdAt = (metaMap["createdAt"] as? Number)?.toLong() ?: folderModified
                 val updatedAt = (metaMap["updatedAt"] as? Number)?.toLong() ?: folderModified
+                val lastOpenedAt = (metaMap["lastOpenedAt"] as? Number)?.toLong() ?: 0L
+                val chapterDefaultViewsJson = try {
+                    gson.toJson(metaMap["chapterDefaultViews"] ?: emptyMap<String, String>())
+                } catch (_: Exception) { "{}" }
 
                 if (metaFile == null) {
                     val generated = linkedMapOf<String, Any?>(
@@ -771,7 +921,9 @@ class VaultManager(
                     tagsCsv = tags,
                     createdAt = createdAt,
                     updatedAt = updatedAt,
-                    notesUpdatedAt = updatedAt
+                    notesUpdatedAt = updatedAt,
+                    lastOpenedAt = lastOpenedAt,
+                    chapterDefaultViewsJson = chapterDefaultViewsJson
                 )
                 db.dao().upsertNotebook(notebook)
 
@@ -1302,6 +1454,49 @@ class VaultManager(
             map["updatedAt"] = System.currentTimeMillis()
             writeText(book, BOOK_META_FILE, gson.toJson(map), "application/json")
         } catch (_: Exception) {}
+    }
+
+    // ------------------------------------------------- opened / default views
+
+    suspend fun touchBookOpened(notebookId: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val now = System.currentTimeMillis()
+            val book = findBook(notebookId)
+            if (book != null) {
+                val metaNode = findChild(book, BOOK_META_FILE)
+                val raw = metaNode?.let { readText(it) }
+                val map = raw?.let { readMetaMap(it) } ?: linkedMapOf()
+                map["lastOpenedAt"] = now
+                writeText(book, BOOK_META_FILE, gson.toJson(map), "application/json")
+            }
+            val existing = db.dao().getNotebookById(notebookId)
+            if (existing != null) {
+                db.dao().updateNotebook(existing.copy(lastOpenedAt = now))
+            }
+        }
+    }
+
+    suspend fun setChapterDefaultView(notebookId: String, pageId: String, view: String) = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val normalized = when (view) {
+                "editor_full", "split", "companion_full" -> view
+                else -> return@withLock
+            }
+            val book = findBook(notebookId) ?: return@withLock
+            val metaNode = findChild(book, BOOK_META_FILE)
+            val raw = metaNode?.let { readText(it) }
+            val map = raw?.let { readMetaMap(it) } ?: linkedMapOf()
+            @Suppress("UNCHECKED_CAST")
+            val views = (map["chapterDefaultViews"] as? Map<String, Any?>)?.toMutableMap()
+                ?: linkedMapOf<String, Any?>()
+            if (normalized == "split") views.remove(pageId) else views[pageId] = normalized
+            map["chapterDefaultViews"] = views
+            writeText(book, BOOK_META_FILE, gson.toJson(map), "application/json")
+            val existing = db.dao().getNotebookById(notebookId)
+            if (existing != null) {
+                db.dao().updateNotebook(existing.copy(chapterDefaultViewsJson = gson.toJson(views)))
+            }
+        }
     }
 
     // ------------------------------------------------------------ questions

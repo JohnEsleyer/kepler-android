@@ -35,6 +35,7 @@ class BookSortingTest {
             BookSortOption.OLDEST_CREATED -> books.sortedBy { it.createdAt }
             BookSortOption.TITLE_AZ -> books.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
             BookSortOption.TITLE_ZA -> books.sortedWith(compareByDescending(String.CASE_INSENSITIVE_ORDER) { it.title })
+            BookSortOption.RECENTLY_OPENED -> books.sortedByDescending { it.lastOpenedAt }
         }
     }
 

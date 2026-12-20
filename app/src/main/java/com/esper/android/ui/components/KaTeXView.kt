@@ -51,6 +51,59 @@ const val KEPLER_KATEX_MACROS_JS = """
 }
 """
 
+private val KATEX_ENV_MAP = listOf(
+    "equation*" to "aligned",
+    "equation" to "aligned",
+    "align*" to "aligned",
+    "align" to "aligned",
+    "gather*" to "gathered",
+    "gather" to "gathered",
+    "multline*" to "gathered",
+    "multline" to "gathered",
+    "eqnarray*" to "aligned",
+    "eqnarray" to "aligned",
+    "flalign*" to "aligned",
+    "flalign" to "aligned",
+    "alignat*" to "aligned",
+    "alignat" to "aligned",
+    "split" to "aligned",
+    "dmath" to "aligned",
+    "displaylines" to "gathered"
+)
+
+/**
+ * Normalizes LaTeX that LLMs tend to emit into something KaTeX accepts.
+ * Mirrors the desktop `sanitizeForKaTeX`.
+ */
+internal fun sanitizeForKaTeX(input: String): String {
+    if (input.isBlank()) return ""
+    var s = input.trim()
+
+    // Strip surrounding delimiters if the whole expression still carries them.
+    s = when {
+        s.length >= 4 && s.startsWith("$$") && s.endsWith("$$") -> s.substring(2, s.length - 2).trim()
+        s.startsWith("\\[") && s.endsWith("\\]") -> s.substring(2, s.length - 2).trim()
+        s.startsWith("\\(") && s.endsWith("\\)") -> s.substring(2, s.length - 2).trim()
+        s.length >= 2 && s.startsWith("$") && s.endsWith("$") -> s.substring(1, s.length - 1).trim()
+        else -> s
+    }
+
+    // Display metadata commands unsupported by KaTeX.
+    s = s.replace(Regex("""\\label\{[^{}]*\}"""), "")
+    s = s.replace(Regex("""\\tag\*?\{[^{}]*\}"""), "")
+
+    for ((from, to) in KATEX_ENV_MAP) {
+        val escaped = Regex.escape(from)
+        s = s.replace(Regex("""\\begin\{$escaped\}""")) { "\\begin{$to}" }
+        s = s.replace(Regex("""\\end\{$escaped\}""")) { "\\end{$to}" }
+    }
+
+    // Unwrap delimiter variants inside an already-extracted equation.
+    s = s.replace(Regex("""\\\(([\s\S]*?)\\\)""")) { it.groupValues[1] }
+    s = s.replace(Regex("""\\\[([\s\S]*?)\\\]""")) { it.groupValues[1] }
+    return s.trim()
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun KaTeXMathView(
@@ -58,8 +111,9 @@ fun KaTeXMathView(
     isDisplayMode: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val fallbackText = remember(latex) { LatexSymbols.toInlineText(latex) }
-    val latexJson = remember(latex) { JSONObject.quote(latex) }
+    val cleanedLatex = remember(latex) { sanitizeForKaTeX(latex) }
+    val fallbackText = remember(cleanedLatex) { LatexSymbols.toInlineText(cleanedLatex) }
+    val latexJson = remember(cleanedLatex) { JSONObject.quote(cleanedLatex) }
     val fallbackJson = remember(fallbackText) { JSONObject.quote(fallbackText) }
     var renderedHeightDp by remember(latex) { mutableStateOf(if (isDisplayMode) 64 else 34) }
 

@@ -209,6 +209,25 @@ internal fun expandSlashCode(fresh: TextFieldValue, indentPrefix: String = ""): 
     return TextFieldValue(newText, TextRange(cursorTarget))
 }
 
+private val SLASH_CHECKBOX_REGEX = Regex("^/checkbox(?:\\s+(.*))?$")
+
+internal fun expandSlashCheckbox(fresh: TextFieldValue, indentPrefix: String = ""): TextFieldValue? {
+    val text = fresh.text
+    val cursorPos = fresh.selection.start
+    if (cursorPos < 9) return null
+    val lineStart = text.lastIndexOf('\n', (cursorPos - 1).coerceAtLeast(0)) + 1
+    val lineSegment = text.substring(lineStart, cursorPos)
+    val match = SLASH_CHECKBOX_REGEX.matchEntire(lineSegment.trim()) ?: return null
+    val title = match.groupValues.getOrNull(1)?.trim().orEmpty()
+    val item = if (title.isEmpty()) "- [ ] " else "- [ ] $title"
+    val prefix = text.substring(0, lineStart)
+    val suffix = text.substring(cursorPos)
+    val insert = indentPrefix + item
+    val newText = prefix + insert + suffix
+    val cursorTarget = prefix.length + insert.length
+    return TextFieldValue(newText, TextRange(cursorTarget))
+}
+
 internal fun endsWithClosedFence(text: String): Boolean {
     if (text.isEmpty() || text.endsWith("\n")) return false
     if (text.substringAfterLast('\n').trim() != "```") return false
@@ -365,6 +384,12 @@ fun ComposeLexicalEditor(
     }
 
     fun commitBlockText(block: LexicalBlockNode, text: String) {
+        val checkboxMatch = SLASH_CHECKBOX_REGEX.matchEntire(text.trim())
+        if (checkboxMatch != null) {
+            val title = checkboxMatch.groupValues.getOrNull(1)?.trim().orEmpty()
+            commitText(LexicalSource.withEditableText(textState.value, block, "- [ ] $title"))
+            return
+        }
         val match = SLASH_CODE_REGEX.matchEntire(text.trim())
         if (match != null) {
             val language = match.groupValues.getOrNull(1)?.ifBlank { null } ?: "cpp"
@@ -598,7 +623,9 @@ fun ComposeLexicalEditor(
                                     commitText(updated)
                                     return@BasicTextField
                                 }
-                                val processed = expandSlashCode(fresh) ?: ensureEscapeParagraph(fresh)
+                                val processed = expandSlashCode(fresh)
+                                    ?: expandSlashCheckbox(fresh)
+                                    ?: ensureEscapeParagraph(fresh)
                                 fieldValue = processed
                                 commitText(processed.text)
                             },
@@ -872,6 +899,16 @@ private fun BlockComponent(
                         onPasteMarkdown(pasted, editBuffer.selection, editBuffer.text)
                         return@BasicTextField
                     }
+                    val liveCheckbox = if (
+                        !fresh.text.contains('\n') &&
+                        fresh.selection.start == fresh.text.length &&
+                        block !is LexicalCodeBlockNode
+                    ) expandSlashCheckbox(fresh) else null
+                    if (liveCheckbox != null) {
+                        editBuffer = liveCheckbox
+                        onEditBufferChanged(liveCheckbox.text)
+                        return@BasicTextField
+                    }
                     editBuffer = fresh
                     onEditBufferChanged(fresh.text)
                 },
@@ -894,7 +931,7 @@ private fun BlockComponent(
                     Box {
                         if (editBuffer.text.isEmpty()) {
                             Text(
-                                text = "Start writing (or type /page, /code)...",
+                                text = "Start writing (or type /page, /code, /checkbox)...",
                                 color = TextMuted.copy(alpha = 0.6f),
                                 fontSize = 14.sp,
                                 lineHeight = 22.sp

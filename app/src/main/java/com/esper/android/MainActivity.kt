@@ -20,11 +20,14 @@ import androidx.room.Room
 import com.esper.android.data.export.ZipImporter
 import com.esper.android.data.local.EsperDatabase
 import com.esper.android.data.model.*
+import com.esper.android.data.sync.LocalSyncManager
+import com.esper.android.data.sync.SyncProgress
 import com.esper.android.data.vault.VaultManager
 import com.esper.android.ui.bookshelf.AllTagsScreen
 import com.esper.android.ui.bookshelf.BookshelfScreen
 import com.esper.android.ui.bookshelf.ConfigureNotebookScreen
 import com.esper.android.ui.bookshelf.CreateNotebookScreen
+import com.esper.android.ui.bookshelf.DeviceTransferSheet
 import com.esper.android.ui.bookshelf.SettingsScreen
 import com.esper.android.ui.theme.EsperTheme
 import com.esper.android.ui.workspace.QuestionEditorScreen
@@ -72,6 +75,20 @@ class MainActivity : ComponentActivity() {
 
     private val vaultManager by lazy {
         VaultManager(applicationContext, db)
+    }
+
+    private val localSyncManager by lazy {
+        LocalSyncManager(applicationContext, vaultManager)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        localSyncManager.start()
+    }
+
+    override fun onDestroy() {
+        localSyncManager.stop()
+        super.onDestroy()
     }
 
     private val bookmarkPrefs by lazy {
@@ -312,6 +329,14 @@ class MainActivity : ComponentActivity() {
                 }
                 var isTabsSheetOpen by remember { mutableStateOf(false) }
                 var hasCompletedInitialLaunch by remember { mutableStateOf(false) }
+                var isTransferSheetOpen by remember { mutableStateOf(false) }
+                var rootName by remember { mutableStateOf(vaultManager.getRootName()) }
+                var rootPath by remember { mutableStateOf(vaultManager.getRootDisplayPath()) }
+
+                fun refreshRootInfo() {
+                    rootName = vaultManager.getRootName()
+                    rootPath = vaultManager.getRootDisplayPath()
+                }
 
                 // Persist any tab/recent/active-tab mutations immediately. Skip
                 // the first write until the restored state has been validated,
@@ -544,6 +569,7 @@ class MainActivity : ComponentActivity() {
                         val safeIndex = pageIndex.coerceIn(0, (chapters.size - 1).coerceAtLeast(0))
                         val page = chapters.getOrNull(safeIndex)
                         val now = System.currentTimeMillis()
+                        withContext(Dispatchers.IO) { vaultManager.touchBookOpened(docId) }
 
                         activeNotebookId = docId
                         activePageIndex = safeIndex
@@ -599,6 +625,7 @@ class MainActivity : ComponentActivity() {
                         val lastChapter = chapters.getOrNull(lastChapterIndex)
 
                         val now = System.currentTimeMillis()
+                        withContext(Dispatchers.IO) { vaultManager.touchBookOpened(id) }
                         val existing = openTabItems.find { it.notebook.id == id }
                         if (existing == null) {
                             openTabItems = openTabItems + TabItemData(
@@ -644,14 +671,15 @@ class MainActivity : ComponentActivity() {
                                 Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                             )
                         } catch (_: Exception) {}
-                        val displayName = DocumentFile.fromTreeUri(applicationContext, uri)?.name
-                            ?: uri.lastPathSegment
-                            ?: "Workspace Folder"
                         coroutineScope.launch {
-                            val added = vaultManager.addWorkspace(displayName, uri)
+                            val added = withContext(Dispatchers.IO) {
+                                vaultManager.setRootDirectory(uri)
+                            }
+                            refreshRootInfo()
                             activeWorkspace = added
                             rescanCurrentWorkspace()
-                            Toast.makeText(applicationContext, "Opened workspace: ${added.name}", Toast.LENGTH_SHORT).show()
+                            val selectedRoot = rootName.ifBlank { "Root directory" }
+                            Toast.makeText(applicationContext, "Root directory set: $selectedRoot", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }
@@ -865,6 +893,14 @@ class MainActivity : ComponentActivity() {
                                     val sortedPages = book.pages
                                         .filter { it.parentId == null }
                                         .sortedWith(compareBy({ it.position }, { it.id }))
+                                    val chapterDefaults = remember(book.notebook.chapterDefaultViewsJson) {
+                                        try {
+                                            val obj = org.json.JSONObject(book.notebook.chapterDefaultViewsJson)
+                                            obj.keys().asSequence().associateWith { key -> obj.optString(key) }
+                                        } catch (_: Exception) {
+                                            emptyMap()
+                                        }
+                                    }
                                     WorkspaceScreen(
                                         notebookTitle = book.notebook.title,
                                         pages = book.pages,
@@ -1022,6 +1058,12 @@ onCreateSubpage = { subTitle ->
                                             withContext(Dispatchers.IO) {
                                                 vaultManager.syncWorkspaceToLocalDatabase()
                                             }
+                                        },
+                                        chapterDefaultViews = chapterDefaults,
+                                        onSaveChapterDefaultView = { pageId, view ->
+                                            coroutineScope.launch {
+                                                vaultManager.setChapterDefaultView(book.notebook.id, pageId, view)
+                                            }
                                         }
                                     )
                                 }
@@ -1058,31 +1100,35 @@ onCreateSubpage = { subTitle ->
                                     rescanCurrentWorkspace()
                                 }
                             },
-                            onCloseWorkspace = { wsId ->
+                            onOpenFolderWorkspace = { folderPickerLauncher.launch(null) },
+                            rootName = rootName,
+                            rootPath = rootPath,
+                            onCreateWorkspace = { name ->
                                 coroutineScope.launch {
-                                    vaultManager.removeWorkspace(wsId)
-                                    openTabItems = openTabItems.filter { it.notebook.workspaceId != wsId }
-                                    recentPageItems = recentPageItems.filter { it.notebook.workspaceId != wsId }
-                                    val activeId = activeNotebookId
-                                    if (activeId != null &&
-                                        allNotebooks.find { it.id == activeId }?.workspaceId == wsId
-                                    ) {
-                                        activeNotebookId = null
-                                        if (screenStack.lastOrNull() == ActiveScreen.WORKSPACE) {
-                                            screenStack = listOf(ActiveScreen.BOOKSHELF)
-                                        }
+                                    val created = withContext(Dispatchers.IO) {
+                                        vaultManager.createWorkspace(name)
                                     }
-                                    rescanCurrentWorkspace()
+                                    if (created != null) {
+                                        activeWorkspace = created
+                                        rescanCurrentWorkspace()
+                                        Toast.makeText(applicationContext, "Created workspace: ${created.name}", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(applicationContext, "Could not create workspace. Check the root directory.", Toast.LENGTH_LONG).show()
+                                    }
                                 }
                             },
-                            onOpenFolderWorkspace = { folderPickerLauncher.launch(null) },
+                            onOpenTransfer = { isTransferSheetOpen = true },
                             onOpenAllTagsScreen = { navigateTo(ActiveScreen.ALL_TAGS) },
                             onOpenTabsScreen = { isTabsSheetOpen = true },
                             onOpenSettingsScreen = { navigateTo(ActiveScreen.SETTINGS) },
                             onOpenCreateNotebookScreen = {
                                 if (activeWorkspace == null) {
-                                    Toast.makeText(applicationContext, "Please open a workspace folder first", Toast.LENGTH_SHORT).show()
-                                    folderPickerLauncher.launch(null)
+                                    if (rootName.isBlank()) {
+                                        Toast.makeText(applicationContext, "Please choose a root directory first", Toast.LENGTH_SHORT).show()
+                                        folderPickerLauncher.launch(null)
+                                    } else {
+                                        Toast.makeText(applicationContext, "Please create or select a workspace first", Toast.LENGTH_SHORT).show()
+                                    }
                                 } else {
                                     navigateTo(ActiveScreen.CREATE_NOTEBOOK)
                                 }
@@ -1090,6 +1136,20 @@ onCreateSubpage = { subTitle ->
                         )
                     }
                 }
+
+                DeviceTransferSheet(
+                    isOpen = isTransferSheetOpen,
+                    rootName = rootName,
+                    localInfo = remember(isTransferSheetOpen) { localSyncManager.localInfo() },
+                    onScan = { withContext(Dispatchers.IO) { localSyncManager.discoverDevices() } },
+                    onTransfer = { host, port, onProgress ->
+                        withContext(Dispatchers.IO) {
+                            localSyncManager.transferToDevice(host, port, onProgress)
+                        }
+                    },
+                    onClose = { isTransferSheetOpen = false },
+                    onTransferComplete = {}
+                )
             }
         }
     }

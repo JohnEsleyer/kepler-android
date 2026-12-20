@@ -395,7 +395,7 @@ object LexicalInline {
         consider(codeDoubleRe, "code", -1, 1)
         consider(codeRe, "code", 0, 1)
         consider(mathDisplayInlineRe, "math", 0, 1)
-        consider(mathRe, "math", 1, 1)
+        consider(mathRe, "math", 1, 1) { m -> !isCurrencyLikeInline(m.groupValues[1]) }
         consider(mathParenRe, "math", 1, 1)
         consider(mathBracketInlineRe, "math", 1, 1)
         consider(linkRe, "link", 2, 1, 2)
@@ -415,6 +415,16 @@ object LexicalInline {
                 .thenBy { it.priority }
                 .thenByDescending { it.end - it.start }
         )
+    }
+
+    /** Keep currency amounts like `$5` or `$10` out of inline math. */
+    private fun isCurrencyLikeInline(content: String): Boolean {
+        if (content.isEmpty()) return true
+        if (content.first().isWhitespace() || content.last().isWhitespace()) return true
+        val trimmed = content.trim()
+        if (Regex("""^\d+(?:[.,]\d+)?$""").matches(trimmed)) return true
+        if (Regex("""^\d[\d,.]*\s?(?:USD|EUR|GBP|usd|eur|gbp)$""").matches(trimmed)) return true
+        return false
     }
 
     /** `12:30:45` must not be mistaken for the emoji `:45:` — guard it. */

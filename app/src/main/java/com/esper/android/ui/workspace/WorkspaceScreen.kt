@@ -76,7 +76,9 @@ fun WorkspaceScreen(
     onDeleteQuestion: (questionId: String) -> Unit,
     onOpenQuestionEditor: (QuestionEntity) -> Unit,
     onCreateSubpage: ((title: String) -> String?)? = null,
-    onSyncWithRemote: suspend () -> Unit = {}
+    onSyncWithRemote: suspend () -> Unit = {},
+    chapterDefaultViews: Map<String, String> = emptyMap(),
+    onSaveChapterDefaultView: (pageId: String, view: String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -124,6 +126,35 @@ fun WorkspaceScreen(
     val unsavedGuard = remember { UnsavedChangesGuard() }
     var currentNotes by remember(activePage?.id) { mutableStateOf(activePage?.notes ?: "") }
 
+    fun viewportModeToKey(mode: ViewportMode): String = when (mode) {
+        ViewportMode.EDITOR_FULL -> "editor_full"
+        ViewportMode.SPLIT -> "split"
+        ViewportMode.ATTACHMENT_FULL -> "companion_full"
+    }
+
+    fun keyToViewportMode(key: String?): ViewportMode? = when (key) {
+        "editor_full" -> ViewportMode.EDITOR_FULL
+        "split" -> ViewportMode.SPLIT
+        "companion_full" -> ViewportMode.ATTACHMENT_FULL
+        else -> null
+    }
+
+    fun applyViewportMode(mode: ViewportMode) {
+        viewportMode = mode
+        val page = activePage
+        if (page != null && page.parentId == null) {
+            onSaveChapterDefaultView(page.id, viewportModeToKey(mode))
+        }
+    }
+
+    // Apply the saved per-chapter default view when opening a chapter.
+    LaunchedEffect(activePage?.id, chapterDefaultViews) {
+        val page = activePage ?: return@LaunchedEffect
+        if (page.parentId == null) {
+            viewportMode = keyToViewportMode(chapterDefaultViews[page.id]) ?: ViewportMode.SPLIT
+        }
+    }
+
     fun guardNavigation(action: () -> Unit) {
         if (isReadOnly) action() else unsavedGuard.requestNavigation(action)
     }
@@ -169,7 +200,8 @@ fun WorkspaceScreen(
 
     ModalNavigationDrawer(
         drawerState = leftChaptersDrawerState,
-        gesturesEnabled = true,
+        // Chapters drawer opens only via its button; right-swipe is disabled.
+        gesturesEnabled = false,
         drawerContent = {
             ChapterDrawerContent(
                 pages = chapters,
@@ -259,11 +291,11 @@ fun WorkspaceScreen(
                         }
                         if (hasAttachment) {
                             IconButton(onClick = {
-                                viewportMode = when (viewportMode) {
+                                applyViewportMode(when (viewportMode) {
                                     ViewportMode.SPLIT -> ViewportMode.ATTACHMENT_FULL
                                     ViewportMode.ATTACHMENT_FULL -> ViewportMode.EDITOR_FULL
                                     ViewportMode.EDITOR_FULL -> ViewportMode.SPLIT
-                                }
+                                })
                             }) {
                                 val icon = when (viewportMode) {
                                     ViewportMode.SPLIT -> Icons.Default.ViewAgenda

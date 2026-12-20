@@ -33,7 +33,6 @@ import com.esper.android.data.model.CanvasEntity
 import com.esper.android.data.model.PageEntity
 import com.esper.android.ui.components.ConfirmDeleteDialog
 import com.esper.android.ui.components.LocalReadOnlyMode
-import com.esper.android.ui.lexical.KEPLER_LLM_TXT
 import com.esper.android.ui.theme.*
 import kotlinx.coroutines.delay
 
@@ -53,15 +52,6 @@ fun ChapterDrawerContent(
     var newPageTitle by remember { mutableStateOf("") }
     var selectedParentId by remember { mutableStateOf<String?>(null) }
     var pageToDelete by remember { mutableStateOf<PageEntity?>(null) }
-    var llmCopied by remember { mutableStateOf(false) }
-
-    LaunchedEffect(llmCopied) {
-        if (llmCopied) {
-            delay(2000)
-            llmCopied = false
-        }
-    }
-
     ModalDrawerSheet(
         drawerContainerColor = CosmicSlate,
         drawerContentColor = TextPrimary,
@@ -91,40 +81,6 @@ fun ChapterDrawerContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Surface(
-                        onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            clipboard.setPrimaryClip(ClipData.newPlainText("Kepler llm.txt", KEPLER_LLM_TXT))
-                            llmCopied = true
-                            Toast.makeText(context, "Copied llm.txt to clipboard", Toast.LENGTH_SHORT).show()
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (llmCopied) EmeraldSync.copy(alpha = 0.2f) else IndigoAccent.copy(alpha = 0.16f),
-                        border = BorderStroke(
-                            1.dp,
-                            if (llmCopied) EmeraldSync.copy(alpha = 0.6f) else IndigoAccent.copy(alpha = 0.45f)
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (llmCopied) Icons.Default.Check else Icons.Default.ContentCopy,
-                                contentDescription = "Copy llm.txt",
-                                tint = if (llmCopied) EmeraldSync else IndigoGlow,
-                                modifier = Modifier.size(12.dp)
-                            )
-                            Text(
-                                text = if (llmCopied) "Copied" else "llm.txt",
-                                color = if (llmCopied) EmeraldSync else IndigoGlow,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-                    }
                     if (!isReadOnly) {
                         IconButton(onClick = {
                             selectedParentId = null

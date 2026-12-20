@@ -204,6 +204,11 @@ object LexicalSource {
     // ------------------------------------------------- markdown normalising
 
     private val FENCE_LINE = Regex("""^(`{3,}|~{3,})""")
+    private val FENCE_CLOSE = Regex("""^(`{3,}|~{3,})\s*$""")
+    private val MATH_FENCE_OPEN = Regex("""^(`{3,}|~{3,})\s*(math|latex|katex)\s*$""", RegexOption.IGNORE_CASE)
+    private val BARE_MATH_ENV_START = Regex(
+        """^\\begin\{(equation\*?|align\*?|gather\*?|multline\*?|eqnarray\*?|split|aligned|alignedat|gathered|cases|matrix|pmatrix|bmatrix|vmatrix|Vmatrix|array)\}"""
+    )
     private val HEADING_LINE = Regex("""^#{1,6}[ \t]+\S""")
     private val LIST_LINE = Regex("""^([-*+]|\d{1,9}[.)])[ \t]+\S""")
     private val QUOTE_LINE = Regex("""^>""")
@@ -238,8 +243,8 @@ object LexicalSource {
         val inferHeadings = lines.count { it.isNotBlank() } >= 5
         var inFence = false
         // Display math is a fence too: its body must not be split into
-        // paragraphs by the rules below.
-        var inMath = false
+        // paragraphs by the rules below. [mathClose] is the expected closer.
+        var mathClose: String? = null
         var i = 0
 
         fun blankBefore() {
@@ -251,11 +256,63 @@ object LexicalSource {
             val line = rawLine.trimEnd()
             val trimmed = line.trim()
 
-            if (inMath) {
+            // Code fences are copied verbatim: LaTeX-looking text inside them
+            // must survive a paste completely untouched.
+            if (inFence) {
                 out.add(line)
-                if (trimmed == "$$" || trimmed == "\\]") inMath = false
+                if (FENCE_LINE.containsMatchIn(trimmed)) inFence = false
                 i++
                 continue
+            }
+
+            val expectedClose = mathClose
+            if (expectedClose != null) {
+                when {
+                    trimmed == expectedClose -> mathClose = null
+                    trimmed.endsWith(expectedClose) -> {
+                        val before = trimmed.removeSuffix(expectedClose).trimEnd()
+                        if (before.isNotEmpty()) out.add(before)
+                        mathClose = null
+                    }
+                    else -> out.add(line)
+                }
+                i++
+                continue
+            }
+
+            // Fenced math (```math / ```latex / ```katex) -> display math.
+            val mathFence = MATH_FENCE_OPEN.matchEntire(trimmed)
+            if (mathFence != null) {
+                val body = mutableListOf<String>()
+                var j = i + 1
+                while (j < lines.size && !FENCE_CLOSE.matches(lines[j].trim())) {
+                    body += lines[j].trimEnd()
+                    j++
+                }
+                blankBefore()
+                out.add("$$")
+                val content = body.joinToString("\n").trim('\n')
+                if (content.isNotEmpty()) out.add(content)
+                out.add("$$")
+                i = if (j < lines.size) j + 1 else j
+                continue
+            }
+
+            // Bare math environments emitted by LLMs without $...$ wrappers.
+            val envMatch = BARE_MATH_ENV_START.find(trimmed)?.takeIf { it.range.first == 0 }
+            if (envMatch != null) {
+                val env = envMatch.groupValues[1]
+                val endTag = "\\end{$env}"
+                var j = i
+                while (j < lines.size && !lines[j].contains(endTag)) j++
+                if (j < lines.size) {
+                    blankBefore()
+                    out.add("$$")
+                    for (k in i..j) out.add(lines[k].trimEnd())
+                    out.add("$$")
+                    i = j + 1
+                    continue
+                }
             }
 
             if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
@@ -272,15 +329,13 @@ object LexicalSource {
                 }
                 blankBefore()
                 out.add("$$")
-                if (inner.isNotBlank()) out.add(inner.trimStart())
-                inMath = true
-                i++
-                continue
-            }
-
-            if (inFence) {
-                out.add(line)
-                if (FENCE_LINE.containsMatchIn(trimmed)) inFence = false
+                if (inner.endsWith(close) && inner.length > close.length) {
+                    out.add(inner.removeSuffix(close).trimEnd())
+                    out.add("$$")
+                } else {
+                    if (inner.isNotBlank()) out.add(inner.trimStart())
+                    mathClose = close
+                }
                 i++
                 continue
             }
