@@ -40,6 +40,7 @@ fun SettingsScreen(
     onImportPackage: (Uri) -> Unit,
     onScanOrphans: (suspend () -> List<com.esper.android.data.vault.VaultManager.OrphanScanResult>)? = null,
     onDeleteOrphans: ((bookId: String, orphanIds: List<String>) -> Unit)? = null,
+    onOpenActivityLogs: () -> Unit = {},
     onNavigateBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -329,6 +330,32 @@ fun SettingsScreen(
                         Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Import book package (.zip / .json)")
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = CosmicSlate,
+                border = BorderStroke(1.dp, BorderSlate)
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Activity Logs", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    Text(
+                        text = "View a chronological terminal log of added and deleted workspaces, notebooks, and chapters.",
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp
+                    )
+                    OutlinedButton(
+                        onClick = onOpenActivityLogs,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = IndigoGlow),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Open Activity Logs")
                     }
                 }
             }

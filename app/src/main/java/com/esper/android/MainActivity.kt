@@ -18,11 +18,13 @@ import androidx.compose.runtime.*
 import androidx.documentfile.provider.DocumentFile
 import androidx.room.Room
 import com.esper.android.data.export.ZipImporter
+import com.esper.android.data.local.ActivityLogStore
 import com.esper.android.data.local.EsperDatabase
 import com.esper.android.data.model.*
 import com.esper.android.data.sync.LocalSyncManager
 import com.esper.android.data.sync.SyncProgress
 import com.esper.android.data.vault.VaultManager
+import com.esper.android.ui.bookshelf.ActivityLogsScreen
 import com.esper.android.ui.bookshelf.AllTagsScreen
 import com.esper.android.ui.bookshelf.BookshelfScreen
 import com.esper.android.ui.bookshelf.ConfigureNotebookScreen
@@ -46,6 +48,7 @@ enum class ActiveScreen {
     BOOKSHELF,
     ALL_TAGS,
     SETTINGS,
+    ACTIVITY_LOGS,
     CREATE_NOTEBOOK,
     CONFIGURE_NOTEBOOK,
     WORKSPACE
@@ -73,8 +76,12 @@ class MainActivity : ComponentActivity() {
             .build()
     }
 
+    private val activityLogStore by lazy {
+        ActivityLogStore(applicationContext)
+    }
+
     private val vaultManager by lazy {
-        VaultManager(applicationContext, db)
+        VaultManager(applicationContext, db, activityLogs = activityLogStore)
     }
 
     private val localSyncManager by lazy {
@@ -272,6 +279,7 @@ class MainActivity : ComponentActivity() {
                 val coroutineScope = rememberCoroutineScope()
                 val initialTabState = remember { loadPersistedTabs() }
                 val rescanMutex = remember { Mutex() }
+                val activityLogs by activityLogStore.logs.collectAsState()
 
                 var screenStack by remember {
                     mutableStateOf(listOf(ActiveScreen.BOOKSHELF))
@@ -755,6 +763,14 @@ class MainActivity : ComponentActivity() {
                         )
                     }
 
+                    ActiveScreen.ACTIVITY_LOGS -> {
+                        ActivityLogsScreen(
+                            logs = activityLogs,
+                            onNavigateBack = { popScreen() },
+                            onClearLogs = { activityLogStore.clear() }
+                        )
+                    }
+
                     ActiveScreen.SETTINGS -> {
                         val currentWs = activeWorkspace
                         SettingsScreen(
@@ -818,6 +834,7 @@ class MainActivity : ComponentActivity() {
                                     Toast.makeText(applicationContext, "Cleaned up ${ids.size} orphaned subpages", Toast.LENGTH_SHORT).show()
                                 }
                             },
+                            onOpenActivityLogs = { navigateTo(ActiveScreen.ACTIVITY_LOGS) },
                             onNavigateBack = { popScreen() }
                         )
                     }
@@ -1044,13 +1061,18 @@ onCreateSubpage = { subTitle ->
                                                 )
                                                 db.dao().upsertQuestion(newQ)
                                                 persistQuestions(book.notebook.id)
+                                                val wsName = activeWorkspace?.name ?: "Workspace"
+                                                vaultManager.logActivity("ADD", "$wsName/${book.notebook.title}/$qTitle")
                                                 activeEditingQuestion = newQ
                                             }
                                         },
                                         onDeleteQuestion = { qId ->
                                             coroutineScope.launch {
+                                                val qTitle = book.questions.find { it.id == qId }?.title ?: qId
                                                 db.dao().deleteQuestion(qId)
                                                 persistQuestions(book.notebook.id)
+                                                val wsName = activeWorkspace?.name ?: "Workspace"
+                                                vaultManager.logActivity("DELETE", "$wsName/${book.notebook.title}/$qTitle")
                                             }
                                         },
                                         onOpenQuestionEditor = { question -> activeEditingQuestion = question },

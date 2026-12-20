@@ -13,6 +13,7 @@ import android.provider.MediaStore
 import android.widget.Toast
 import androidx.documentfile.provider.DocumentFile
 import com.esper.android.data.export.ImportedBook
+import com.esper.android.data.local.ActivityLogStore
 import com.esper.android.data.local.EsperDatabase
 import com.esper.android.data.model.CanvasEntity
 import com.esper.android.data.model.NotebookEntity
@@ -142,10 +143,31 @@ object WorkspacePathHelper {
 class VaultManager(
     private val context: Context,
     private val db: EsperDatabase,
-    private val gson: Gson = Gson()
+    private val gson: Gson = Gson(),
+    private val activityLogs: ActivityLogStore? = null
 ) {
     private val prefs = context.getSharedPreferences("kepler_workspace_prefs", Context.MODE_PRIVATE)
     private val mutex = Mutex()
+
+    private suspend fun workspaceNameForId(workspaceId: String?): String {
+        if (!workspaceId.isNullOrBlank()) {
+            db.dao().getWorkspaceById(workspaceId)?.name?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return getActiveWorkspaceLocked()?.name?.takeIf { it.isNotBlank() } ?: "Workspace"
+    }
+
+    private suspend fun bookPathPrefix(notebookId: String): String {
+        val nb = db.dao().getNotebookById(notebookId)
+        val wsName = workspaceNameForId(nb?.workspaceId)
+        val bookTitle = nb?.title?.takeIf { it.isNotBlank() }
+            ?: findBook(notebookId)?.name
+            ?: notebookId
+        return "$wsName/$bookTitle"
+    }
+
+    fun logActivity(action: String, targetPath: String) {
+        activityLogs?.log(action, targetPath)
+    }
 
     companion object {
         const val KEY_ACTIVE_WORKSPACE_ID = "active_workspace_id"
@@ -373,17 +395,22 @@ class VaultManager(
             )
             db.dao().upsertWorkspace(entity)
             setActiveWorkspaceLocked(newId)
+            activityLogs?.log("ADD", entity.name)
             entity
         }
     }
 
     suspend fun removeWorkspace(workspaceId: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val wsName = db.dao().getWorkspaceById(workspaceId)?.name
             db.dao().deleteWorkspaceCascade(workspaceId)
             val active = prefs.getString(KEY_ACTIVE_WORKSPACE_ID, null)
             if (active == workspaceId) {
                 val remaining = db.dao().getAllWorkspaces().filter { !it.treeUriString.isNullOrBlank() }
                 setActiveWorkspaceLocked(remaining.firstOrNull()?.id)
+            }
+            if (!wsName.isNullOrBlank()) {
+                activityLogs?.log("DELETE", wsName)
             }
         }
     }
@@ -525,7 +552,10 @@ class VaultManager(
             val wsUri = workspaceUriForChild(uriStr, created)
             val key = treeKey(wsUri)
             val ws = db.dao().getAllWorkspaces().firstOrNull { key != null && treeKey(it.treeUriString) == key }
-            if (ws != null) setActiveWorkspaceLocked(ws.id)
+            if (ws != null) {
+                setActiveWorkspaceLocked(ws.id)
+                activityLogs?.log("ADD", ws.name)
+            }
             ws
         }
     }
@@ -1074,6 +1104,7 @@ class VaultManager(
             val content = "# $title\n\n"
             if (!writeText(chaptersDir, fileName, content, "text/markdown")) return@withLock null
             touchBookMeta(book)
+            activityLogs?.log("ADD", "${bookPathPrefix(notebookId)}/$title")
             PageEntity(
                 id = chId,
                 notebookId = notebookId,
@@ -1102,6 +1133,7 @@ class VaultManager(
                 position = 9999
             )
             db.dao().upsertPage(entity)
+            activityLogs?.log("ADD", "${bookPathPrefix(notebookId)}/$title")
             entity
         }
     }
@@ -1109,11 +1141,14 @@ class VaultManager(
     suspend fun deleteChapter(notebookId: String, pageId: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
             val book = findBook(notebookId) ?: return@withLock
+            val existingTitle = db.dao().getPageById(notebookId, pageId)?.title ?: pageId
+            val prefix = bookPathPrefix(notebookId)
             val subpagesDir = findChild(book, SUBPAGES_DIR)
             val subTarget = subpagesDir?.let { findChild(it, "$pageId.md") }
             if (subTarget != null) {
                 deleteNode(subTarget)
                 touchBookMeta(book)
+                activityLogs?.log("DELETE", "$prefix/$existingTitle")
                 return@withLock
             }
 
@@ -1126,6 +1161,7 @@ class VaultManager(
             if (target != null) {
                 deleteNode(target)
                 touchBookMeta(book)
+                activityLogs?.log("DELETE", "$prefix/$existingTitle")
             }
         }
     }
@@ -1253,9 +1289,12 @@ class VaultManager(
         mutex.withLock {
             val book = findBook(bookId) ?: return@withLock
             val subpagesDir = findChild(book, SUBPAGES_DIR) ?: return@withLock
+            val prefix = bookPathPrefix(bookId)
             for (id in orphanIds) {
+                val title = db.dao().getPageById(bookId, id)?.title ?: id
                 findChild(subpagesDir, "$id.md")?.let { deleteNode(it) }
                 db.dao().deletePageAndChildren(bookId, id)
+                activityLogs?.log("DELETE", "$prefix/$title")
             }
             touchBookMeta(book)
         }
@@ -1324,14 +1363,17 @@ class VaultManager(
                     position = 0
                 )
             )
+            activityLogs?.log("ADD", "${ws.name}/$title")
             notebook
         }
     }
 
     suspend fun deleteBook(notebookId: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            val logTarget = bookPathPrefix(notebookId)
             findBook(notebookId)?.let { deleteNode(it) }
             db.dao().deleteNotebookCascade(notebookId)
+            activityLogs?.log("DELETE", logTarget)
         }
     }
 
@@ -1533,9 +1575,14 @@ class VaultManager(
 
             val safeTitle = visualTitle.lowercase().replace(Regex("[^a-z0-9]+"), "_")
             val fileName = String.format("%02d_%s.html", chapterIndex1Based, safeTitle)
+            val isNewVisual = findChild(visuals, fileName) == null
 
             if (!writeText(visuals, fileName, htmlContent, "text/html")) return@withLock null
             touchBookMeta(book)
+            val resolvedTitle = visualTitle.ifBlank { "Companion Visual" }
+            if (isNewVisual) {
+                activityLogs?.log("ADD", "${bookPathPrefix(notebookId)}/$resolvedTitle")
+            }
 
             CanvasEntity(
                 id = canvasId(notebookId, fileName),
@@ -1552,11 +1599,14 @@ class VaultManager(
         mutex.withLock {
             val book = findBook(notebookId) ?: return@withLock
             val visuals = findChild(book, VISUALS_DIR) ?: return@withLock
+            val prefix = bookPathPrefix(notebookId)
             listChildren(visuals)
                 .firstOrNull { !it.isDirectory && canvasId(notebookId, it.name) == canvasId }
-                ?.let {
-                    deleteNode(it)
+                ?.let { node ->
+                    val title = visualTitle(node.name)
+                    deleteNode(node)
                     touchBookMeta(book)
+                    activityLogs?.log("DELETE", "$prefix/$title")
                 }
         }
     }
@@ -1616,6 +1666,7 @@ class VaultManager(
                     }
                 }
             }
+            activityLogs?.log("ADD", "${ws.name}/${imported.title}")
         }
         syncWorkspaceToLocalDatabase()
     }
@@ -1670,9 +1721,33 @@ class VaultManager(
 
     // --------------------------------------------------------------- parsing
 
+    // Gson decodes every JSON number as Double when reading into a raw map,
+    // which would rewrite timestamps like 1794569634072 as 1.794569634072E12
+    // and break strict int64 parsers (the desktop app). Normalize integral
+    // numbers back to Long before any book.json rewrite.
+    private fun normalizeJsonNumbers(value: Any?): Any? = when (value) {
+        is Map<*, *> -> value.entries.associateTo(linkedMapOf<Any?, Any?>()) { (k, v) ->
+            k to normalizeJsonNumbers(v)
+        }
+        is List<*> -> value.map { normalizeJsonNumbers(it) }
+        is Double -> if (value.isFinite() && value == Math.rint(value) && Math.abs(value) < 9.0E18) {
+            value.toLong()
+        } else {
+            value
+        }
+        is Float -> if (value.isFinite() && value.toDouble() == Math.rint(value.toDouble()) && Math.abs(value.toDouble()) < 9.0E18) {
+            value.toLong()
+        } else {
+            value
+        }
+        else -> value
+    }
+
     private fun readMetaMap(raw: String): MutableMap<String, Any?>? = try {
         val type = object : TypeToken<MutableMap<String, Any?>>() {}.type
-        gson.fromJson<MutableMap<String, Any?>>(raw, type)
+        val parsed = gson.fromJson<MutableMap<String, Any?>>(raw, type)
+        @Suppress("UNCHECKED_CAST")
+        parsed?.let { normalizeJsonNumbers(it) as? MutableMap<String, Any?> }
     } catch (_: Exception) {
         null
     }
