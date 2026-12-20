@@ -7,9 +7,16 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -87,7 +94,7 @@ fun WorkspaceScreen(
     var viewportMode by remember { mutableStateOf(ViewportMode.SPLIT) }
     var isDraggingSplitter by remember { mutableStateOf(false) }
 
-    val leftChaptersDrawerState = rememberDrawerState(DrawerValue.Closed)
+    var isChaptersDrawerOpen by remember { mutableStateOf(false) }
 
     var isCommentsSheetOpen by remember { mutableStateOf(false) }
     var isQuestionsSheetOpen by remember { mutableStateOf(false) }
@@ -188,8 +195,8 @@ fun WorkspaceScreen(
             unsavedGuard.cancel()
         } else if (subpageStack.isNotEmpty()) {
             subpageStack = subpageStack.dropLast(1)
-        } else if (leftChaptersDrawerState.isOpen) {
-            coroutineScope.launch { leftChaptersDrawerState.close() }
+        } else if (isChaptersDrawerOpen) {
+            isChaptersDrawerOpen = false
         } else {
             guardNavigation { onNavigateBack() }
         }
@@ -198,28 +205,7 @@ fun WorkspaceScreen(
     // When the keyboard is open, hide the bottom bar so the editor has full viewport space.
     val isImeVisible = WindowInsets.isImeVisible || WindowInsets.ime.getBottom(LocalDensity.current) > 0
 
-    ModalNavigationDrawer(
-        drawerState = leftChaptersDrawerState,
-        // Chapters drawer opens only via its button; right-swipe is disabled.
-        gesturesEnabled = false,
-        drawerContent = {
-            ChapterDrawerContent(
-                pages = chapters,
-                canvases = canvases,
-                activePageIndex = activePageIndex,
-                onSelectPage = { idx ->
-                    guardNavigation {
-                        subpageStack = emptyList()
-                        coroutineScope.launch { leftChaptersDrawerState.close() }
-                        onSelectPage(idx)
-                    }
-                },
-                onCreatePage = onCreatePage,
-                onDeletePage = onDeletePage,
-                onReorderPages = onReorderPages
-            )
-        }
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
@@ -268,7 +254,7 @@ fun WorkspaceScreen(
                                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
                                 }
                                 if (subpageStack.isEmpty()) {
-                                    IconButton(onClick = { coroutineScope.launch { leftChaptersDrawerState.open() } }) {
+                                    IconButton(onClick = { isChaptersDrawerOpen = true }) {
                                         Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = "Chapters Menu", tint = IndigoGlow)
                                     }
                                 }
@@ -328,7 +314,7 @@ fun WorkspaceScreen(
                                 // LEFT — Chapters sidebar
                                 NavigationBarItem(
                                     selected = false,
-                                    onClick = { coroutineScope.launch { leftChaptersDrawerState.open() } },
+                                    onClick = { isChaptersDrawerOpen = true },
                                     icon = {
                                         Icon(
                                             Icons.AutoMirrored.Filled.MenuBook,
@@ -715,6 +701,55 @@ fun WorkspaceScreen(
                         onDismiss = { showDeleteCanvasConfirm = false }
                     )
                 }
+            }
+        }
+
+        // Dimmed backdrop behind the chapters drawer
+        AnimatedVisibility(
+            visible = isChaptersDrawerOpen,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.5f))
+            )
+        }
+
+        // Left chapters panel + clickable right-side open area (no swipe gestures)
+        AnimatedVisibility(
+            visible = isChaptersDrawerOpen,
+            enter = slideInHorizontally(initialOffsetX = { -it }),
+            exit = slideOutHorizontally(targetOffsetX = { -it })
+        ) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                ChapterDrawerContent(
+                    pages = chapters,
+                    canvases = canvases,
+                    activePageIndex = activePageIndex,
+                    onSelectPage = { idx ->
+                        guardNavigation {
+                            subpageStack = emptyList()
+                            isChaptersDrawerOpen = false
+                            onSelectPage(idx)
+                        }
+                    },
+                    onCreatePage = onCreatePage,
+                    onDeletePage = onDeletePage,
+                    onReorderPages = onReorderPages,
+                    onCloseDrawer = { isChaptersDrawerOpen = false }
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { isChaptersDrawerOpen = false }
+                        )
+                )
             }
         }
     }

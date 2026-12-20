@@ -10,6 +10,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Attachment
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -35,7 +36,8 @@ fun ChapterDrawerContent(
     onSelectPage: (Int) -> Unit,
     onCreatePage: (title: String, parentId: String?) -> Unit,
     onDeletePage: (String) -> Unit,
-    onReorderPages: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> }
+    onReorderPages: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
+    onCloseDrawer: () -> Unit = {}
 ) {
     val isReadOnly = LocalReadOnlyMode.current
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -78,6 +80,13 @@ fun ChapterDrawerContent(
                         }) {
                             Icon(Icons.Default.Add, contentDescription = "Add Chapter", tint = IndigoAccent)
                         }
+                    }
+                    IconButton(onClick = onCloseDrawer) {
+                        Icon(
+                            Icons.Default.ChevronLeft,
+                            contentDescription = "Close Chapters Panel",
+                            tint = TextPrimary
+                        )
                     }
                 }
             }

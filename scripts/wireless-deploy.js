@@ -78,6 +78,37 @@ function getAdbPath() {
   return null;
 }
 
+function newestMtimeMs(target, ignoreDirNames = new Set(['build', '.gradle', '.git', 'node_modules'])) {
+  if (!fs.existsSync(target)) return 0;
+  const stat = fs.statSync(target);
+  if (!stat.isDirectory()) return stat.mtimeMs;
+  let newest = 0;
+  for (const entry of fs.readdirSync(target)) {
+    if (ignoreDirNames.has(entry)) continue;
+    const childNewest = newestMtimeMs(path.join(target, entry), ignoreDirNames);
+    if (childNewest > newest) newest = childNewest;
+  }
+  return newest;
+}
+
+// An APK is stale if the source or build config changed after it was built.
+function isApkStale(apkPath) {
+  if (!fs.existsSync(apkPath)) return true;
+  const apkMtime = fs.statSync(apkPath).mtimeMs;
+  const inputs = [
+    path.join(ROOT_DIR, 'app', 'src'),
+    path.join(ROOT_DIR, 'app', 'schemas'),
+    path.join(ROOT_DIR, 'app', 'build.gradle.kts'),
+    path.join(ROOT_DIR, 'app', 'proguard-rules.pro'),
+    path.join(ROOT_DIR, 'build.gradle.kts'),
+    path.join(ROOT_DIR, 'settings.gradle.kts'),
+    path.join(ROOT_DIR, 'gradle.properties'),
+    path.join(ROOT_DIR, 'gradle', 'libs.versions.toml'),
+  ];
+  const newestInput = Math.max(...inputs.map((p) => newestMtimeMs(p)));
+  return newestInput > apkMtime;
+}
+
 // Remembered config
 function loadConfig() {
   try {
@@ -106,8 +137,14 @@ async function main() {
     process.exit(1);
   }
 
-  // 1. Compile APK (unless skipped)
-  if (!skipBuild) {
+  // 1. Compile APK (unless skipped). --skip-build only skips when the existing
+  // APK is present and newer than every source/build input; otherwise a stale
+  // release/debug artifact would be installed again.
+  const canSkipBuild = skipBuild && fs.existsSync(APK_PATH) && !isApkStale(APK_PATH);
+  if (!canSkipBuild) {
+    if (skipBuild && fs.existsSync(APK_PATH)) {
+      console.log(`${c.yellow}⚠ Existing ${buildLabel} APK is older than the source tree — rebuilding.${c.reset}`);
+    }
     console.log(`${c.yellow}⚙ [1/4] Compiling ${buildLabel} APK via Gradle (${buildTask})...${c.reset}`);
     const gradlew = process.platform === 'win32' ? 'gradlew.bat' : './gradlew';
     const buildResult = spawnSync(gradlew, [buildTask, '--no-daemon'], {

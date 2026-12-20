@@ -1192,15 +1192,16 @@ private fun BlockComponent(
                 modifier = modifier
                     .fillMaxWidth()
                     .padding(start = startPadding, top = 1.dp, bottom = 1.dp),
-                verticalAlignment = Alignment.Top
+                verticalAlignment = if (block.isTask) Alignment.CenterVertically else Alignment.Top
             ) {
                 if (block.isTask) {
                     Checkbox(
                         checked = block.isChecked,
                         onCheckedChange = { checked -> if (!readOnly) onToggleTask(checked) },
                         colors = CheckboxDefaults.colors(checkedColor = IndigoAccent, uncheckedColor = TextMuted),
-                        modifier = Modifier.size(26.dp).padding(end = 4.dp)
+                        modifier = Modifier.size(24.dp)
                     )
+                    Spacer(modifier = Modifier.width(6.dp))
                 } else if (block.isOrdered) {
                     val prefix = when (block.indentLevel % 3) {
                         1 -> "${('a'.code + ((block.indexNumber ?: 1) - 1) % 26).toChar()}."

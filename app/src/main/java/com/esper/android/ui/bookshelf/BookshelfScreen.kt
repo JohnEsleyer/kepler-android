@@ -86,6 +86,12 @@ fun BookshelfScreen(
     val isReadOnly = LocalReadOnlyMode.current
 
     var searchQuery by remember { mutableStateOf("") }
+    var workspaceSearchQuery by remember { mutableStateOf("") }
+    val filteredWorkspaces = remember(workspaces, workspaceSearchQuery) {
+        val q = workspaceSearchQuery.trim()
+        if (q.isEmpty()) workspaces
+        else workspaces.filter { it.name.contains(q, ignoreCase = true) }
+    }
     var bookToDelete by remember { mutableStateOf<NotebookEntity?>(null) }
     var showClearBookmarksConfirm by remember { mutableStateOf(false) }
     var showCreateWorkspaceDialog by remember { mutableStateOf(false) }
@@ -204,12 +210,68 @@ fun BookshelfScreen(
                         }
                     }
 
-                    Text(
-                        text = "Every non-hidden subfolder in the root directory automatically becomes a workspace.",
-                        color = TextMuted,
-                        fontSize = 11.sp,
-                        modifier = Modifier.padding(bottom = 12.dp)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = SpaceBlack,
+                        border = BorderStroke(1.dp, BorderSlate),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .height(38.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = "Search workspaces",
+                                tint = TextMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (workspaceSearchQuery.isEmpty()) {
+                                    Text(
+                                        text = "Search workspaces...",
+                                        color = TextMuted,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp
+                                    )
+                                }
+                                BasicTextField(
+                                    value = workspaceSearchQuery,
+                                    onValueChange = { workspaceSearchQuery = it },
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        color = TextPrimary,
+                                        fontSize = 12.sp,
+                                        lineHeight = 16.sp
+                                    ),
+                                    cursorBrush = SolidColor(IndigoAccent),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            if (workspaceSearchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { workspaceSearchQuery = "" },
+                                    modifier = Modifier.size(20.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Close,
+                                        contentDescription = "Clear search",
+                                        tint = TextMuted,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     HorizontalDivider(color = BorderSlate, thickness = 1.dp)
                     Spacer(modifier = Modifier.height(10.dp))
@@ -244,12 +306,34 @@ fun BookshelfScreen(
                                 Text("Create one below or add a folder to the root", color = TextMuted, fontSize = 11.sp)
                             }
                         }
+                    } else if (filteredWorkspaces.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    Icons.Default.SearchOff,
+                                    contentDescription = null,
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(32.dp)
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text("No matching workspaces", color = TextSecondary, fontSize = 13.sp)
+                                Spacer(modifier = Modifier.height(4.dp))
+                                TextButton(onClick = { workspaceSearchQuery = "" }) {
+                                    Text("Clear search", color = IndigoGlow, fontSize = 11.sp)
+                                }
+                            }
+                        }
                     } else {
                         LazyColumn(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            items(workspaces) { ws ->
+                            items(filteredWorkspaces, key = { it.id }) { ws ->
                                 val isSelected = ws.id == activeWorkspace?.id
                                 val displayPath = remember(ws.treeUriString) {
                                     WorkspacePathHelper.getDisplayPath(ws.treeUriString)
