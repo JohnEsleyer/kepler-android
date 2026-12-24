@@ -684,8 +684,10 @@ class VaultManager(
                 }
             }
             results.sortedWith(
-                compareBy(String.CASE_INSENSITIVE_ORDER) { it.workspaceName }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+                compareBy<RootBookEntry>(
+                    { it.workspaceName.lowercase(Locale.ROOT) },
+                    { it.title.lowercase(Locale.ROOT) }
+                )
             )
         }
     }
