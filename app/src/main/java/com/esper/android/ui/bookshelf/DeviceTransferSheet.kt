@@ -20,6 +20,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import com.esper.android.data.sync.IncomingTransferState
 import com.esper.android.data.sync.LocalSyncManager
 import com.esper.android.data.sync.SyncDeviceInfo
 import com.esper.android.data.sync.SyncProgress
@@ -433,5 +434,211 @@ fun DeviceTransferSheet(
                 }
             }
         )
+    }
+}
+
+private fun formatTransferBytes(bytes: Long): String {
+    if (bytes < 0L) return "Unknown size"
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(java.util.Locale.ROOT, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(java.util.Locale.ROOT, "%.1f MB", mb)
+    return String.format(java.util.Locale.ROOT, "%.2f GB", mb / 1024.0)
+}
+
+@Composable
+fun IncomingTransferDialog(
+    state: IncomingTransferState?,
+    onAccept: (String) -> Unit,
+    onRefuse: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (state == null) return
+    val isPending = state.phase == "pending"
+    val isReceiving = state.phase == "receiving"
+    val isInstalling = state.phase == "installing"
+    val isTerminal = state.phase == "done" || state.phase == "refused" || state.phase == "error"
+
+    Dialog(onDismissRequest = { if (isTerminal) onDismiss() }) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = SpaceBlack,
+            border = BorderStroke(1.dp, BorderSlate),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(4.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    when (state.phase) {
+                        "done" -> Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EmeraldSync, modifier = Modifier.size(22.dp))
+                        "refused", "error" -> Icon(Icons.Default.Cancel, contentDescription = null, tint = RoseRuby, modifier = Modifier.size(22.dp))
+                        else -> CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.5.dp,
+                            color = IndigoGlow
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when (state.phase) {
+                                "pending" -> "Incoming LAN Transfer"
+                                "receiving" -> "Receiving State..."
+                                "installing" -> "Installing State..."
+                                "done" -> "Transfer Complete"
+                                "refused" -> "Transfer Refused"
+                                else -> "Transfer Failed"
+                            },
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp
+                        )
+                        Text(
+                            text = state.senderName + if (state.senderPlatform.isNotBlank()) " · ${state.senderPlatform}" else "",
+                            color = TextMuted,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Surface(shape = RoundedCornerShape(12.dp), color = SurfaceSlate) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Root Directory", color = TextMuted, fontSize = 11.sp)
+                            Text(
+                                state.rootName,
+                                color = EmeraldSync,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                if (isReceiving) "Received" else "Size",
+                                color = TextMuted,
+                                fontSize = 11.sp
+                            )
+                            Text(
+                                text = when {
+                                    isReceiving && state.totalBytes > 0L ->
+                                        "${formatTransferBytes(state.receivedBytes)} / ${formatTransferBytes(state.totalBytes)}"
+                                    isReceiving -> formatTransferBytes(state.receivedBytes)
+                                    state.totalBytes > 0L -> formatTransferBytes(state.totalBytes)
+                                    else -> "Pending..."
+                                },
+                                color = TextSecondary,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+
+                if (isReceiving || isInstalling) {
+                    if (isReceiving && state.percent >= 0) {
+                        LinearProgressIndicator(
+                            progress = { (state.percent.coerceIn(0, 100) / 100f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp),
+                            color = IndigoAccent,
+                            trackColor = BorderSlate
+                        )
+                        Text(
+                            text = "${state.percent}%",
+                            color = IndigoGlow,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp),
+                            color = IndigoAccent,
+                            trackColor = BorderSlate
+                        )
+                    }
+                }
+
+                if (state.message.isNotBlank()) {
+                    Text(
+                        text = state.message,
+                        color = when (state.phase) {
+                            "refused", "error" -> RoseRuby
+                            "done" -> EmeraldSync
+                            "pending" -> AmberGlow
+                            else -> TextSecondary
+                        },
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    when {
+                        isPending -> {
+                            TextButton(onClick = { onRefuse(state.id) }) {
+                                Text("Refuse", color = RoseRuby, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Button(
+                                onClick = { onAccept(state.id) },
+                                colors = ButtonDefaults.buttonColors(containerColor = IndigoAccent),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Accept & Replace", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        isReceiving -> {
+                            Button(
+                                onClick = { onRefuse(state.id) },
+                                colors = ButtonDefaults.buttonColors(containerColor = RoseRuby),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Refuse & Cancel", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        isInstalling -> {
+                            Text("Please wait...", color = TextMuted, fontSize = 12.sp)
+                        }
+                        else -> {
+                            Button(
+                                onClick = onDismiss,
+                                colors = ButtonDefaults.buttonColors(containerColor = IndigoAccent),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Close", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

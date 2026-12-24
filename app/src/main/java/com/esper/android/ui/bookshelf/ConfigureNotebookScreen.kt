@@ -83,17 +83,8 @@ fun ConfigureNotebookScreen(
     var showTitleOnCover by remember { mutableStateOf(notebook.showTitleOnCover) }
     var isCopiedPrompt by remember { mutableStateOf(false) }
 
-    fun sanitizeCover(input: String): String? {
-        val trimmed = input.trim()
-        if (trimmed.isEmpty()) return null
-        if (trimmed.startsWith("<svg", ignoreCase = true) && trimmed.endsWith("</svg>", ignoreCase = true)) {
-            return "data:image/svg+xml;utf8," + Uri.encode(trimmed)
-        }
-        return trimmed
-    }
-
     val sanitizedCover = remember(coverImageInput, binaryCoverUri) {
-        sanitizeCover(coverImageInput) ?: binaryCoverUri
+        sanitizeCoverInput(coverImageInput) ?: binaryCoverUri
     }
     val coverTheme = CoverThemeEngine.getTheme(coverPreset, sanitizedCover)
 

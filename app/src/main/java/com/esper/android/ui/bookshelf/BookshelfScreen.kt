@@ -75,6 +75,7 @@ fun BookshelfScreen(
     rootPath: String = "",
     onCreateWorkspace: (String) -> Unit = {},
     onOpenTransfer: () -> Unit = {},
+    onOpenEnvironmentSearch: () -> Unit = {},
     onOpenAllTagsScreen: () -> Unit,
     onOpenTabsScreen: () -> Unit,
     onOpenSettingsScreen: () -> Unit,
@@ -390,6 +391,17 @@ fun BookshelfScreen(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     NavigationDrawerItem(
+                        icon = { Icon(Icons.Default.TravelExplore, contentDescription = null, tint = IndigoGlow) },
+                        label = { Text("Quick Switch", color = TextPrimary) },
+                        selected = false,
+                        onClick = {
+                            coroutineScope.launch { drawerState.close() }
+                            onOpenEnvironmentSearch()
+                        },
+                        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent)
+                    )
+
+                    NavigationDrawerItem(
                         icon = { Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = EmeraldSync) },
                         label = { Text("New Workspace", color = TextPrimary) },
                         selected = false,
@@ -500,6 +512,13 @@ fun BookshelfScreen(
                             }
                         },
                         actions = {
+                            IconButton(onClick = onOpenEnvironmentSearch) {
+                                Icon(
+                                    Icons.Default.TravelExplore,
+                                    contentDescription = "Quick Switch (Workspaces & Books)",
+                                    tint = IndigoGlow
+                                )
+                            }
                             IconButton(onClick = onOpenSettingsScreen) {
                                 Icon(Icons.Default.Settings, contentDescription = "Settings", tint = TextPrimary)
                             }

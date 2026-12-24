@@ -4,7 +4,14 @@ import android.content.Context
 import android.os.Build
 import com.esper.android.data.vault.VaultManager
 import com.google.gson.Gson
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -55,6 +62,22 @@ data class SyncProgress(
     val message: String
 )
 
+data class IncomingTransferState(
+    val id: String = "",
+    val senderName: String = "",
+    val senderPlatform: String = "",
+    val rootName: String = "",
+    val phase: String = "pending", // pending | receiving | installing | done | refused | error
+    val receivedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val percent: Int = -1, // -1 = indeterminate
+    val message: String = ""
+)
+
+private class TransferRefusedException(
+    message: String = "Transfer was refused by the receiving device."
+) : IOException(message)
+
 /**
  * LocalSend-style LAN state transfer for Android.
  *
@@ -92,6 +115,55 @@ class LocalSyncManager(
     private var serverSocket: ServerSocket? = null
     private var responderThread: Thread? = null
     private var httpThread: Thread? = null
+
+    private class IncomingController(
+        val id: String,
+        val decisionLatch: CountDownLatch = CountDownLatch(1),
+        val accepted: AtomicBoolean = AtomicBoolean(false),
+        val cancelled: AtomicBoolean = AtomicBoolean(false)
+    )
+
+    private val incomingLock = Any()
+    private var activeIncoming: IncomingController? = null
+
+    private val _incomingTransfer = MutableStateFlow<IncomingTransferState?>(null)
+    val incomingTransfer: StateFlow<IncomingTransferState?> = _incomingTransfer.asStateFlow()
+
+    fun acceptIncomingTransfer(id: String) {
+        synchronized(incomingLock) {
+            val ctrl = activeIncoming ?: return
+            if (ctrl.id != id || ctrl.cancelled.get()) return
+            if (ctrl.accepted.compareAndSet(false, true)) {
+                ctrl.decisionLatch.countDown()
+            }
+        }
+    }
+
+    fun refuseIncomingTransfer(id: String) {
+        val matched: IncomingController? = synchronized(incomingLock) {
+            val ctrl = activeIncoming
+            if (ctrl != null && ctrl.id == id) {
+                ctrl.cancelled.set(true)
+                ctrl.decisionLatch.countDown()
+                ctrl
+            } else {
+                null
+            }
+        }
+        if (matched != null) {
+            _incomingTransfer.value = _incomingTransfer.value?.copy(
+                phase = "refused",
+                message = "Transfer refused."
+            )
+        }
+    }
+
+    fun dismissIncomingTransfer() {
+        val current = _incomingTransfer.value ?: return
+        if (current.phase == "done" || current.phase == "refused" || current.phase == "error") {
+            _incomingTransfer.value = null
+        }
+    }
 
     fun start() {
         if (running) return
@@ -342,11 +414,7 @@ class LocalSyncManager(
         }
 
         val rawSenderRoot = headers["x-kepler-root-name"].orEmpty()
-        val senderRootName = try {
-            URLDecoder.decode(rawSenderRoot, "UTF-8")
-        } catch (_: Exception) {
-            rawSenderRoot
-        }.trim()
+        val senderRootName = decodeHeader(rawSenderRoot).trim()
         if (senderRootName.isEmpty() || senderRootName != localRootName) {
             drainBody(input, headers)
             val message = "Root directory names do not match. Sender: \"$senderRootName\", Receiver: \"$localRootName\". Both devices must use the same root directory name."
@@ -368,22 +436,126 @@ class LocalSyncManager(
             return
         }
 
+        val ctrl = IncomingController(id = UUID.randomUUID().toString())
+        val claimed = synchronized(incomingLock) {
+            if (activeIncoming != null) {
+                false
+            } else {
+                activeIncoming = ctrl
+                true
+            }
+        }
+        if (!claimed) {
+            drainBody(input, headers)
+            respondJson(
+                output, HttpURLConnection.HTTP_CONFLICT,
+                gson.toJson(mapOf("success" to false, "message" to "Another transfer is currently in progress on the receiving device."))
+            )
+            return
+        }
+
+        val remoteHost = socket.inetAddress?.hostAddress.orEmpty()
+        val senderName = decodeHeader(headers["x-kepler-sender-name"].orEmpty())
+            .trim()
+            .ifBlank { if (remoteHost.isNotBlank()) "Device ($remoteHost)" else "Nearby Device" }
+        val senderPlatform = decodeHeader(headers["x-kepler-sender-platform"].orEmpty()).trim()
+        val totalBytes = headers["content-length"]?.toLongOrNull()?.takeIf { it > 0L } ?: -1L
+
+        fun updateState(phase: String, received: Long = 0L, percent: Int = -1, message: String) {
+            _incomingTransfer.value = IncomingTransferState(
+                id = ctrl.id,
+                senderName = senderName,
+                senderPlatform = senderPlatform,
+                rootName = localRootName,
+                phase = phase,
+                receivedBytes = received,
+                totalBytes = totalBytes,
+                percent = percent,
+                message = message
+            )
+        }
+
         val tempZip = File.createTempFile(".kepler-transfer-", ".zip", parentDir)
         var receivedBytes = 0L
         try {
-            receivedBytes = receiveBody(input, headers, tempZip)
-            val (files, installed) = extractZipAtomically(tempZip, rootDir)
+            updateState(
+                phase = "pending",
+                received = 0L,
+                percent = -1,
+                message = "Incoming transfer from $senderName. Accepting will replace all data in \"$localRootName\"."
+            )
+
+            // Wait for the user to Accept or Refuse (timeout after 5 minutes).
+            val decided = ctrl.decisionLatch.await(5, TimeUnit.MINUTES)
+            if (!decided || ctrl.cancelled.get() || !ctrl.accepted.get()) {
+                val msg = if (!decided) {
+                    "Transfer timed out waiting for approval on the receiving device."
+                } else {
+                    "Transfer was refused by the receiving device."
+                }
+                updateState(phase = "refused", received = 0L, percent = 0, message = msg)
+                respondJson(output, HttpURLConnection.HTTP_FORBIDDEN, gson.toJson(mapOf("success" to false, "message" to msg)))
+                return
+            }
+
+            updateState(
+                phase = "receiving",
+                received = 0L,
+                percent = if (totalBytes > 0L) 0 else -1,
+                message = "Receiving state from $senderName..."
+            )
+
+            var lastPct = -2
+            var lastEmitBytes = 0L
+            receivedBytes = receiveBody(input, headers, tempZip, ctrl.cancelled) { got ->
+                val pct = if (totalBytes > 0L) {
+                    (got * 100L / totalBytes).toInt().coerceIn(0, 100)
+                } else {
+                    -1
+                }
+                if (pct != lastPct || got - lastEmitBytes >= 128 * 1024L) {
+                    lastPct = pct
+                    lastEmitBytes = got
+                    updateState(
+                        phase = "receiving",
+                        received = got,
+                        percent = pct,
+                        message = "Receiving state from $senderName..."
+                    )
+                }
+            }
+
+            if (ctrl.cancelled.get()) throw TransferRefusedException()
+
+            updateState(
+                phase = "installing",
+                received = receivedBytes,
+                percent = -1,
+                message = "Installing received state..."
+            )
+
+            val (files, installed) = extractZipAtomically(tempZip, rootDir, ctrl.cancelled)
             if (!installed) {
+                val msg = "Failed to install received state."
+                updateState(phase = "error", received = receivedBytes, percent = 0, message = msg)
                 respondJson(
                     output, HttpURLConnection.HTTP_INTERNAL_ERROR,
-                    gson.toJson(mapOf("success" to false, "message" to "Failed to install received state."))
+                    gson.toJson(mapOf("success" to false, "message" to msg))
                 )
                 return
             }
+
             try {
                 runBlocking { vaultManager.syncWorkspaceToLocalDatabase() }
             } catch (_: Exception) {}
             try { onStateReplaced() } catch (_: Exception) {}
+
+            updateState(
+                phase = "done",
+                received = receivedBytes,
+                percent = 100,
+                message = "Received $files file(s) from $senderName. Local state has been replaced."
+            )
             respondJson(
                 output, 200,
                 gson.toJson(
@@ -396,23 +568,44 @@ class LocalSyncManager(
                     )
                 )
             )
+        } catch (e: TransferRefusedException) {
+            val msg = e.message ?: "Transfer was refused by the receiving device."
+            updateState(phase = "refused", received = receivedBytes, percent = 0, message = msg)
+            respondJson(output, HttpURLConnection.HTTP_FORBIDDEN, gson.toJson(mapOf("success" to false, "message" to msg)))
         } catch (e: Exception) {
-            respondJson(
-                output, HttpURLConnection.HTTP_INTERNAL_ERROR,
-                gson.toJson(mapOf("success" to false, "message" to (e.message ?: "Transfer failed")))
-            )
+            val msg = e.message ?: "Transfer failed"
+            updateState(phase = "error", received = receivedBytes, percent = 0, message = msg)
+            respondJson(output, HttpURLConnection.HTTP_INTERNAL_ERROR, gson.toJson(mapOf("success" to false, "message" to msg)))
         } finally {
             try { tempZip.delete() } catch (_: Exception) {}
+            synchronized(incomingLock) {
+                if (activeIncoming?.id == ctrl.id) {
+                    activeIncoming = null
+                }
+            }
         }
     }
 
-    private fun receiveBody(input: InputStream, headers: Map<String, String>, destination: File): Long {
+    private fun decodeHeader(raw: String): String = try {
+        URLDecoder.decode(raw, "UTF-8")
+    } catch (_: Exception) {
+        raw
+    }
+
+    private fun receiveBody(
+        input: InputStream,
+        headers: Map<String, String>,
+        destination: File,
+        cancelled: AtomicBoolean,
+        onBytes: (Long) -> Unit = {}
+    ): Long {
         var total = 0L
         FileOutputStream(destination).use { out ->
             val chunked = headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+            val buffer = ByteArray(64 * 1024)
             if (chunked) {
-                val buffer = ByteArray(64 * 1024)
                 while (true) {
+                    if (cancelled.get()) throw TransferRefusedException()
                     val sizeLine = readHttpLine(input)?.trim() ?: break
                     val size = sizeLine.substringBefore(';').trim().toLongOrNull(16) ?: break
                     if (size == 0L) {
@@ -424,32 +617,37 @@ class LocalSyncManager(
                     }
                     var remaining = size
                     while (remaining > 0) {
+                        if (cancelled.get()) throw TransferRefusedException()
                         val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
                         if (read <= 0) break
                         out.write(buffer, 0, read)
                         total += read
                         remaining -= read
+                        onBytes(total)
                     }
                     readHttpLine(input) // trailing CRLF after chunk
                 }
             } else {
                 val contentLength = headers["content-length"]?.toLongOrNull()
-                val buffer = ByteArray(64 * 1024)
                 if (contentLength != null) {
                     var remaining = contentLength
                     while (remaining > 0) {
+                        if (cancelled.get()) throw TransferRefusedException()
                         val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
                         if (read <= 0) break
                         out.write(buffer, 0, read)
                         total += read
                         remaining -= read
+                        onBytes(total)
                     }
                 } else {
                     while (true) {
+                        if (cancelled.get()) throw TransferRefusedException()
                         val read = input.read(buffer)
                         if (read <= 0) break
                         out.write(buffer, 0, read)
                         total += read
+                        onBytes(total)
                     }
                 }
             }
@@ -489,6 +687,7 @@ class LocalSyncManager(
             val body = json.toByteArray(Charsets.UTF_8)
             val reason = when (status) {
                 200 -> "OK"
+                403 -> "Forbidden"
                 404 -> "Not Found"
                 409 -> "Conflict"
                 else -> "Error"
@@ -505,7 +704,11 @@ class LocalSyncManager(
 
     // ------------------------------------------------------ zip swap helpers
 
-    private fun extractZipAtomically(zipFile: File, rootDir: File): Pair<Int, Boolean> {
+    private fun extractZipAtomically(
+        zipFile: File,
+        rootDir: File,
+        cancelled: AtomicBoolean = AtomicBoolean(false)
+    ): Pair<Int, Boolean> {
         val parent = rootDir.parentFile ?: return 0 to false
         if (!parent.exists() && !parent.mkdirs()) return 0 to false
         val stageDir = File(parent, ".kepler-sync-stage-${System.nanoTime()}")
@@ -517,6 +720,7 @@ class LocalSyncManager(
             var count = 0
             ZipInputStream(BufferedInputStream(FileInputStream(zipFile))).use { zis ->
                 while (true) {
+                    if (cancelled.get()) throw TransferRefusedException()
                     val entry = zis.nextEntry ?: break
                     val name = entry.name.replace('\\', '/')
                     val dest = File(stageDir, name)
@@ -533,6 +737,7 @@ class LocalSyncManager(
                         FileOutputStream(dest).use { out ->
                             val buffer = ByteArray(64 * 1024)
                             while (true) {
+                                if (cancelled.get()) throw TransferRefusedException()
                                 val read = zis.read(buffer)
                                 if (read <= 0) break
                                 out.write(buffer, 0, read)
@@ -543,6 +748,9 @@ class LocalSyncManager(
                     zis.closeEntry()
                 }
             }
+
+            // Final refusal gate before touching the live root directory.
+            if (cancelled.get()) throw TransferRefusedException()
 
             val backupDir = File(parent, "${rootDir.name}.kepler-backup-${System.nanoTime()}")
             var hadRoot = false
@@ -563,6 +771,8 @@ class LocalSyncManager(
                 try { backupDir.deleteRecursively() } catch (_: Exception) {}
             }
             return count to true
+        } catch (e: TransferRefusedException) {
+            throw e
         } catch (_: Exception) {
             return 0 to false
         } finally {
@@ -571,8 +781,6 @@ class LocalSyncManager(
             }
         }
     }
-
-    // --------------------------------------------------------------- sending
 
     fun transferToDevice(
         host: String,
@@ -624,6 +832,7 @@ class LocalSyncManager(
             try {
                 val totalBytes = zipFile.length()
                 val url = URL("http://$cleanHost:$targetPort/kepler/transfer")
+                val info = localInfo()
                 val connection = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     doOutput = true
@@ -631,26 +840,33 @@ class LocalSyncManager(
                     readTimeout = 30 * 60 * 1000
                     setRequestProperty("Content-Type", "application/zip")
                     setRequestProperty("X-Kepler-Root-Name", URLEncoder.encode(localRootName, "UTF-8"))
+                    setRequestProperty("X-Kepler-Sender-Name", URLEncoder.encode(info.name, "UTF-8"))
+                    setRequestProperty("X-Kepler-Sender-Platform", URLEncoder.encode(info.platform, "UTF-8"))
                     setFixedLengthStreamingMode(totalBytes.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                 }
                 var uploadSent = 0L
-                val out = BufferedOutputStream(connection.outputStream)
-                FileInputStream(zipFile).use { input ->
-                    val buffer = ByteArray(64 * 1024)
-                    onProgress(SyncProgress("sending", 50, "Sending state to target device..."))
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        out.write(buffer, 0, read)
-                        uploadSent += read
-                        if (totalBytes > 0) {
-                            val pct = (uploadSent * 100 / totalBytes).toInt().coerceIn(0, 100)
-                            onProgress(SyncProgress("sending", 50 + pct * 45 / 100, "Sending state to target device..."))
+                try {
+                    val out = BufferedOutputStream(connection.outputStream)
+                    FileInputStream(zipFile).use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        onProgress(SyncProgress("sending", 50, "Waiting for target device / sending state..."))
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                            uploadSent += read
+                            if (totalBytes > 0) {
+                                val pct = (uploadSent * 100 / totalBytes).toInt().coerceIn(0, 100)
+                                onProgress(SyncProgress("sending", 50 + pct * 45 / 100, "Sending state to target device..."))
+                            }
                         }
                     }
+                    out.flush()
+                    out.close()
+                } catch (_: IOException) {
+                    // Receiver may have refused early with HTTP 403 and closed the socket.
+                    // Proceed below to read the actual HTTP response code and error message.
                 }
-                out.flush()
-                out.close()
 
                 val status = connection.responseCode
                 val stream = if (status in 200..299) connection.inputStream else connection.errorStream

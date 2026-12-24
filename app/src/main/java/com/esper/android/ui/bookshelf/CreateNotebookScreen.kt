@@ -35,10 +35,24 @@ import coil.compose.AsyncImage
 import com.esper.android.ui.theme.*
 
 fun sanitizeCoverInput(input: String): String? {
-    val trimmed = input.trim()
+    var trimmed = input.trim()
     if (trimmed.isEmpty()) return null
-    if (trimmed.startsWith("<svg", ignoreCase = true) && trimmed.endsWith("</svg>", ignoreCase = true)) {
-        return "data:image/svg+xml;utf8," + Uri.encode(trimmed)
+
+    // Strip optional markdown code fences (```svg ... ``` or ```xml ... ```)
+    trimmed = trimmed
+        .replace(Regex("^```(?:svg|xml)?\\s*", RegexOption.IGNORE_CASE), "")
+        .replace(Regex("\\s*```$"), "")
+        .trim()
+
+    val svgStart = Regex("<svg[\\s>]", RegexOption.IGNORE_CASE).find(trimmed)?.range?.first
+    val svgEnd = trimmed.lowercase().lastIndexOf("</svg>")
+    if (svgStart != null && svgEnd > svgStart) {
+        var svg = trimmed.substring(svgStart, svgEnd + 6).trim()
+        val openTagEnd = svg.indexOf('>')
+        if (openTagEnd != -1 && !svg.substring(0, openTagEnd).contains("xmlns", ignoreCase = true)) {
+            svg = svg.replaceFirst(Regex("<svg\\b", RegexOption.IGNORE_CASE), "<svg xmlns=\"http://www.w3.org/2000/svg\"")
+        }
+        return "data:image/svg+xml;utf8," + Uri.encode(svg)
     }
     return trimmed
 }

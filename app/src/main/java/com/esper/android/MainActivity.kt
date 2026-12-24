@@ -30,6 +30,10 @@ import com.esper.android.ui.bookshelf.BookshelfScreen
 import com.esper.android.ui.bookshelf.ConfigureNotebookScreen
 import com.esper.android.ui.bookshelf.CreateNotebookScreen
 import com.esper.android.ui.bookshelf.DeviceTransferSheet
+import com.esper.android.ui.bookshelf.EnvironmentSearchDialog
+import com.esper.android.ui.bookshelf.IncomingTransferDialog
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import com.esper.android.ui.bookshelf.SettingsScreen
 import com.esper.android.ui.theme.EsperTheme
 import com.esper.android.ui.workspace.QuestionEditorScreen
@@ -84,8 +88,14 @@ class MainActivity : ComponentActivity() {
         VaultManager(applicationContext, db, activityLogs = activityLogStore)
     }
 
+    private val stateReplacedCounter = MutableStateFlow(0L)
+
     private val localSyncManager by lazy {
-        LocalSyncManager(applicationContext, vaultManager)
+        LocalSyncManager(
+            context = applicationContext,
+            vaultManager = vaultManager,
+            onStateReplaced = { stateReplacedCounter.update { it + 1L } }
+        )
     }
 
     override fun onStart() {
@@ -338,6 +348,7 @@ class MainActivity : ComponentActivity() {
                 var isTabsSheetOpen by remember { mutableStateOf(false) }
                 var hasCompletedInitialLaunch by remember { mutableStateOf(false) }
                 var isTransferSheetOpen by remember { mutableStateOf(false) }
+                var isEnvironmentSearchOpen by remember { mutableStateOf(false) }
                 var rootName by remember { mutableStateOf(vaultManager.getRootName()) }
                 var rootPath by remember { mutableStateOf(vaultManager.getRootDisplayPath()) }
 
@@ -581,29 +592,29 @@ class MainActivity : ComponentActivity() {
 
                         activeNotebookId = docId
                         activePageIndex = safeIndex
-                        openTabItems = openTabItems.map { item ->
-                            if (item.notebook.id == docId) {
-                                item.copy(
-                                    notebook = details?.notebook ?: item.notebook,
+                        // Queue/MRU order: keep the most recently opened tab at the top.
+                        val existingTab = openTabItems.find { it.notebook.id == docId }
+                        val updatedTab = if (existingTab != null) {
+                            existingTab.copy(
+                                notebook = details?.notebook ?: existingTab.notebook,
+                                pageNumber = safeIndex + 1,
+                                pageId = page?.id ?: existingTab.pageId,
+                                lastOpenedAt = now
+                            )
+                        } else {
+                            val nb = details?.notebook
+                                ?: allNotebooks.find { n -> n.id == docId }
+                            nb?.let {
+                                TabItemData(
+                                    notebook = it,
                                     pageNumber = safeIndex + 1,
-                                    pageId = page?.id ?: item.pageId,
+                                    pageId = page?.id,
                                     lastOpenedAt = now
                                 )
-                            } else item
-                        }.let {
-                            if (it.any { t -> t.notebook.id == docId }) it
-                            else {
-                                val nb = details?.notebook
-                                    ?: allNotebooks.find { n -> n.id == docId }
-                                if (nb != null) {
-                                    it + TabItemData(
-                                        notebook = nb,
-                                        pageNumber = safeIndex + 1,
-                                        pageId = page?.id,
-                                        lastOpenedAt = now
-                                    )
-                                } else it
                             }
+                        }
+                        if (updatedTab != null) {
+                            openTabItems = listOf(updatedTab) + openTabItems.filterNot { it.notebook.id == docId }
                         }
                         navigateTo(ActiveScreen.WORKSPACE)
                     }
@@ -634,29 +645,28 @@ class MainActivity : ComponentActivity() {
 
                         val now = System.currentTimeMillis()
                         withContext(Dispatchers.IO) { vaultManager.touchBookOpened(id) }
+                        // Queue/MRU order: prepend the opened tab so the newest appears at the top.
                         val existing = openTabItems.find { it.notebook.id == id }
                         if (existing == null) {
-                            openTabItems = openTabItems + TabItemData(
+                            val newTab = TabItemData(
                                 notebook = nb,
                                 pageNumber = lastChapterIndex + 1,
                                 pageId = lastChapter?.id,
                                 lastOpenedAt = now
                             )
+                            openTabItems = listOf(newTab) + openTabItems
                             activeNotebookId = id
                             activePageIndex = lastChapterIndex
                         } else {
                             val safeIndex = (existing.pageNumber - 1).coerceIn(0, lastChapterIndex)
                             val currentChapter = chapters.getOrNull(safeIndex)
-                            openTabItems = openTabItems.map {
-                                if (it.notebook.id == id) {
-                                    it.copy(
-                                        notebook = nb,
-                                        pageNumber = safeIndex + 1,
-                                        pageId = currentChapter?.id ?: it.pageId,
-                                        lastOpenedAt = now
-                                    )
-                                } else it
-                            }
+                            val updatedTab = existing.copy(
+                                notebook = nb,
+                                pageNumber = safeIndex + 1,
+                                pageId = currentChapter?.id ?: existing.pageId,
+                                lastOpenedAt = now
+                            )
+                            openTabItems = listOf(updatedTab) + openTabItems.filterNot { it.notebook.id == id }
                             activeNotebookId = id
                             activePageIndex = safeIndex
                         }
@@ -716,7 +726,7 @@ class MainActivity : ComponentActivity() {
                             val remaining = openTabItems.filter { it.notebook.id != closedId }
                             openTabItems = remaining
                             if (activeNotebookId == closedId) {
-                                val next = remaining.lastOrNull()
+                                val next = remaining.maxByOrNull { it.lastOpenedAt } ?: remaining.firstOrNull()
                                 if (next != null) {
                                     // selectTab also switches workspace if the
                                     // next tab belongs to another one.
@@ -1140,6 +1150,7 @@ onCreateSubpage = { subTitle ->
                                 }
                             },
                             onOpenTransfer = { isTransferSheetOpen = true },
+                            onOpenEnvironmentSearch = { isEnvironmentSearchOpen = true },
                             onOpenAllTagsScreen = { navigateTo(ActiveScreen.ALL_TAGS) },
                             onOpenTabsScreen = { isTabsSheetOpen = true },
                             onOpenSettingsScreen = { navigateTo(ActiveScreen.SETTINGS) },
@@ -1171,6 +1182,56 @@ onCreateSubpage = { subTitle ->
                     },
                     onClose = { isTransferSheetOpen = false },
                     onTransferComplete = {}
+                )
+
+                val incomingTransfer by localSyncManager.incomingTransfer.collectAsState()
+                val syncVersion by stateReplacedCounter.collectAsState()
+
+                LaunchedEffect(syncVersion) {
+                    if (syncVersion > 0L) {
+                        refreshRootInfo()
+                        rescanCurrentWorkspace()
+                    }
+                }
+
+                IncomingTransferDialog(
+                    state = incomingTransfer,
+                    onAccept = { id -> localSyncManager.acceptIncomingTransfer(id) },
+                    onRefuse = { id -> localSyncManager.refuseIncomingTransfer(id) },
+                    onDismiss = { localSyncManager.dismissIncomingTransfer() }
+                )
+
+                EnvironmentSearchDialog(
+                    isOpen = isEnvironmentSearchOpen,
+                    rootName = rootName,
+                    workspaces = workspaces,
+                    activeWorkspaceId = activeWorkspace?.id.orEmpty(),
+                    onLoadNotebooks = { vaultManager.listRootNotebooks() },
+                    onSelectWorkspace = { wsId ->
+                        coroutineScope.launch {
+                            vaultManager.setActiveWorkspace(wsId)
+                            rescanCurrentWorkspace()
+                        }
+                    },
+                    onSelectNotebook = { entry ->
+                        coroutineScope.launch {
+                            if (entry.workspaceId != activeWorkspace?.id) {
+                                withContext(Dispatchers.IO) {
+                                    vaultManager.setActiveWorkspace(entry.workspaceId)
+                                }
+                                rescanCurrentWorkspace()
+                            } else {
+                                val exists = withContext(Dispatchers.IO) {
+                                    db.dao().getNotebookById(entry.id) != null
+                                }
+                                if (!exists) {
+                                    rescanCurrentWorkspace()
+                                }
+                            }
+                            openBookDirect(entry.id)
+                        }
+                    },
+                    onDismiss = { isEnvironmentSearchOpen = false }
                 )
             }
         }

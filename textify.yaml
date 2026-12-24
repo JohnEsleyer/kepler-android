@@ -37,7 +37,6 @@ dirs:
             - kt
             - kts
             - md
-            - json
             - xml
 
     .gradle:
@@ -51,7 +50,6 @@ dirs:
         group: app
         extensions:
             - kts
-            - json
             - xml
             - kt
             - html
@@ -75,7 +73,7 @@ dirs:
         enabled: true
         include:
             - "docs"
-        exclude: 
+        exclude:
             - "scripts"
         extensions:
             - md

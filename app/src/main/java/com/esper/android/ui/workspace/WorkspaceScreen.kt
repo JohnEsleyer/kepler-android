@@ -166,6 +166,22 @@ fun WorkspaceScreen(
         if (isReadOnly) action() else unsavedGuard.requestNavigation(action)
     }
 
+    fun openSubpage(subId: String) {
+        val cleanId = subId.trim()
+        if (cleanId.isEmpty() || subpageStack.lastOrNull() == cleanId) return
+        val parentPage = activePage
+        val parentNotes = currentNotes
+        if (!isReadOnly && parentPage != null && parentNotes != parentPage.notes) {
+            coroutineScope.launch {
+                onSaveNotes(parentPage.id, parentNotes)
+                unsavedGuard.setDirty(false)
+                subpageStack = subpageStack + cleanId
+            }
+        } else {
+            subpageStack = subpageStack + cleanId
+        }
+    }
+
     val attachedCanvas = remember(canvases, activePageIndex) {
         // Visuals are strictly per chapter matching the 1-based index (e.g. 01_orbit.html)
         val chapterNum1Based = activePageIndex + 1
@@ -423,7 +439,7 @@ fun WorkspaceScreen(
                                             onLinkClicked = { url ->
                                                 if (url.startsWith("kepler-page://")) {
                                                     val subId = url.removePrefix("kepler-page://").trim()
-                                                    subpageStack = subpageStack + subId
+                                                    openSubpage(subId)
                                                 }
                                             },
                                             onCreateSubpage = onCreateSubpage,
@@ -625,6 +641,13 @@ fun WorkspaceScreen(
                                                     null
                                                 )
                                             },
+                                            onLinkClicked = { url ->
+                                                if (url.startsWith("kepler-page://")) {
+                                                    val subId = url.removePrefix("kepler-page://").trim()
+                                                    openSubpage(subId)
+                                                }
+                                            },
+                                            onCreateSubpage = onCreateSubpage,
                                             readOnly = isReadOnly
                                         )
                                         }

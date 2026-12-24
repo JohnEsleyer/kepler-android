@@ -405,7 +405,17 @@ fun ComposeLexicalEditor(
             val subTitle = pageMatch.groupValues.getOrNull(1)?.ifBlank { null } ?: "Subpage"
             val newId = onCreateSubpage(subTitle)
             if (newId != null) {
-                commitText(LexicalSource.withEditableText(textState.value, block, "[$subTitle](kepler-page://$newId)"))
+                val updated = LexicalSource.withEditableText(textState.value, block, "[$subTitle](kepler-page://$newId)")
+                commitText(updated)
+                val save = onSave
+                if (!readOnly && save != null) {
+                    coroutineScope.launch {
+                        if (save(updated)) {
+                            lastSavedText = updated
+                            saveStatusMessage = "Saved"
+                        }
+                    }
+                }
                 return
             }
         }
@@ -451,6 +461,15 @@ fun ComposeLexicalEditor(
             commitText(updated)
             fieldValue = TextFieldValue(updated, TextRange(updated.length))
             editingKey = null
+            val save = onSave
+            if (!readOnly && save != null) {
+                coroutineScope.launch {
+                    if (save(updated)) {
+                        lastSavedText = updated
+                        saveStatusMessage = "Saved"
+                    }
+                }
+            }
             return
         }
         val snippet = actionSnippet(action)

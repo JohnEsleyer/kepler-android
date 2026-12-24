@@ -190,6 +190,16 @@ class VaultManager(
         val orphanPageIds: List<String>
     )
 
+    data class RootBookEntry(
+        val id: String,
+        val title: String,
+        val description: String,
+        val tags: List<String>,
+        val workspaceId: String,
+        val workspaceName: String,
+        val chapterCount: Int
+    )
+
     private data class Node(
         val name: String,
         val file: File? = null,
@@ -606,6 +616,78 @@ class VaultManager(
 
     private suspend fun activeRoot(): Node? = withContext(Dispatchers.IO) {
         mutex.withLock { activeRootLocked() }
+    }
+
+    /**
+     * Returns a lightweight index of all notebooks across every workspace under
+     * the configured root directory for the Android environment search dialog.
+     * Only reads `book.json` and chapter filenames (no note bodies or covers).
+     */
+    suspend fun listRootNotebooks(): List<RootBookEntry> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val rootUriStr = getRootUriString() ?: return@withLock emptyList()
+            val root = rootNodeLocked() ?: return@withLock emptyList()
+            syncWorkspacesFromRootLocked()
+            val wsList = db.dao().getAllWorkspaces()
+            val wsChildren = listChildren(root)
+                .filter { it.isDirectory && !it.name.startsWith(".") }
+                .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
+
+            val results = mutableListOf<RootBookEntry>()
+            for (wsNode in wsChildren) {
+                val wsUri = workspaceUriForChild(rootUriStr, wsNode)
+                val wsKey = treeKey(wsUri)
+                val wsEntity = wsList.firstOrNull { wsKey != null && treeKey(it.treeUriString) == wsKey }
+                    ?: continue
+                val bookNodes = listChildren(wsNode)
+                    .filter { it.isDirectory && !it.name.startsWith(".") }
+
+                for (bookNode in bookNodes) {
+                    val metaMap: Map<String, Any?> = findChild(bookNode, BOOK_META_FILE)?.let { node ->
+                        readText(node)?.let { raw -> readMetaMap(raw) }
+                    } ?: emptyMap()
+
+                    val bookId = (metaMap["id"] as? String)?.takeIf { it.isNotBlank() }
+                        ?: derivedBookId(bookNode.name)
+                    val title = (metaMap["title"] as? String)?.takeIf { it.isNotBlank() }
+                        ?: bookNode.name
+                    val description = (metaMap["description"] as? String).orEmpty()
+                    val tags = when (val t = metaMap["tags"]) {
+                        is List<*> -> t.mapNotNull { it?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+                        is String -> t.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                        else -> emptyList()
+                    }
+                    val chaptersDir = findChild(bookNode, CHAPTERS_DIR)
+                    val chapterCount = if (chaptersDir != null) {
+                        listChildren(chaptersDir).count {
+                            !it.isDirectory && it.name.endsWith(".md", ignoreCase = true)
+                        }
+                    } else {
+                        listChildren(bookNode).count {
+                            !it.isDirectory &&
+                                it.name.endsWith(".md", ignoreCase = true) &&
+                                !it.name.equals(BOOK_META_FILE, ignoreCase = true)
+                        }
+                    }
+
+                    results.add(
+                        RootBookEntry(
+                            id = bookId,
+                            title = title,
+                            description = description,
+                            tags = tags,
+                            workspaceId = wsEntity.id,
+                            workspaceName = wsEntity.name,
+                            chapterCount = chapterCount
+                        )
+                    )
+                }
+            }
+            results.sortedWith(
+                compareBy(String.CASE_INSENSITIVE_ORDER) { it.workspaceName }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.title }
+            )
+        }
     }
 
     // ---------------------------------------------------------- node helpers
