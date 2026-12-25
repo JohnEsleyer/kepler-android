@@ -481,14 +481,27 @@ class MainActivity : ComponentActivity() {
                     }
                     rescanCurrentWorkspace()
                     // Restore the workspace screen only after disk validation
-                    // confirmed the notebook still exists.
+                    // confirmed the notebook still exists. Always default to the
+                    // last chapter when opening a book (see _dev/conventions.md).
                     if (initialActiveId != null) {
-                        val stillExists = withContext(Dispatchers.IO) {
-                            db.dao().getNotebookById(initialActiveId) != null
+                        val initialDetails = withContext(Dispatchers.IO) {
+                            db.dao().getNotebookDetails(initialActiveId)
                         }
-                        if (stillExists) {
+                        if (initialDetails != null) {
+                            val lastChapterIndex = defaultChapterIndex(initialDetails.pages)
+                            val lastChapter = sortedTopLevelChapters(initialDetails.pages).getOrNull(lastChapterIndex)
                             activeNotebookId = initialActiveId
-                            activePageIndex = initialTabState.activePageIndex.coerceAtLeast(0)
+                            activePageIndex = lastChapterIndex
+                            openTabItems = openTabItems.map { tab ->
+                                if (tab.notebook.id == initialActiveId) {
+                                    tab.copy(
+                                        pageNumber = lastChapterIndex + 1,
+                                        pageId = lastChapter?.id ?: tab.pageId
+                                    )
+                                } else {
+                                    tab
+                                }
+                            }
                             screenStack = listOf(ActiveScreen.BOOKSHELF, ActiveScreen.WORKSPACE)
                         }
                     }
@@ -636,40 +649,35 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
-                        val chapters = details?.pages
-                            ?.filter { it.parentId == null }
-                            ?.sortedWith(compareBy({ it.position }, { it.id }))
-                            ?: emptyList()
-                        val lastChapterIndex = (chapters.size - 1).coerceAtLeast(0)
+                        // Always default to the last top-level chapter when opening a book
+                        // (see _dev/conventions.md: last page holds new ideas, start pages hold older notes).
+                        val pages = details?.pages.orEmpty()
+                        val chapters = sortedTopLevelChapters(pages)
+                        val lastChapterIndex = defaultChapterIndex(pages)
                         val lastChapter = chapters.getOrNull(lastChapterIndex)
 
                         val now = System.currentTimeMillis()
                         withContext(Dispatchers.IO) { vaultManager.touchBookOpened(id) }
                         // Queue/MRU order: prepend the opened tab so the newest appears at the top.
                         val existing = openTabItems.find { it.notebook.id == id }
-                        if (existing == null) {
-                            val newTab = TabItemData(
+                        val tabToOpen = if (existing == null) {
+                            TabItemData(
                                 notebook = nb,
                                 pageNumber = lastChapterIndex + 1,
                                 pageId = lastChapter?.id,
                                 lastOpenedAt = now
                             )
-                            openTabItems = listOf(newTab) + openTabItems
-                            activeNotebookId = id
-                            activePageIndex = lastChapterIndex
                         } else {
-                            val safeIndex = (existing.pageNumber - 1).coerceIn(0, lastChapterIndex)
-                            val currentChapter = chapters.getOrNull(safeIndex)
-                            val updatedTab = existing.copy(
+                            existing.copy(
                                 notebook = nb,
-                                pageNumber = safeIndex + 1,
-                                pageId = currentChapter?.id ?: existing.pageId,
+                                pageNumber = lastChapterIndex + 1,
+                                pageId = lastChapter?.id ?: existing.pageId,
                                 lastOpenedAt = now
                             )
-                            openTabItems = listOf(updatedTab) + openTabItems.filterNot { it.notebook.id == id }
-                            activeNotebookId = id
-                            activePageIndex = safeIndex
                         }
+                        openTabItems = listOf(tabToOpen) + openTabItems.filterNot { it.notebook.id == id }
+                        activeNotebookId = id
+                        activePageIndex = lastChapterIndex
                         navigateTo(ActiveScreen.WORKSPACE)
                     }
                 }
@@ -1237,6 +1245,22 @@ onCreateSubpage = { subTitle ->
         }
     }
 }
+
+/**
+ * Returns top-level chapters (excluding subpages) in canonical display order.
+ */
+internal fun sortedTopLevelChapters(pages: List<PageEntity>): List<PageEntity> =
+    pages
+        .filter { it.parentId == null }
+        .sortedWith(compareBy({ it.position }, { it.id }))
+
+/**
+ * Returns the 0-based index of the last top-level chapter in [pages].
+ * Every book opening defaults to the last chapter so new ideas are captured
+ * at the end while earlier chapters hold older information (see _dev/conventions.md).
+ */
+internal fun defaultChapterIndex(pages: List<PageEntity>): Int =
+    (sortedTopLevelChapters(pages).size - 1).coerceAtLeast(0)
 
 /**
  * Derives a chapter title from the first non-empty markdown line.

@@ -2,6 +2,8 @@ package com.esper.android.data.local
 
 import com.esper.android.data.model.NotebookEntity
 import com.esper.android.data.model.PageEntity
+import com.esper.android.defaultChapterIndex
+import com.esper.android.sortedTopLevelChapters
 import com.esper.android.ui.workspace.RecentPageItem
 import com.esper.android.ui.workspace.TabItemData
 import org.junit.Assert.assertEquals
@@ -134,5 +136,28 @@ class ChapterOrderingAndDeletionTest {
 
         val toDelete = localPages.filter { !remotePageIds.contains(it.id) }.map { it.id }
         assertEquals(listOf("p-2"), toDelete)
+    }
+
+    @Test
+    fun `defaultChapterIndex selects the last top-level chapter`() {
+        val pages = listOf(
+            page("p-2", position = 5, title = "Newest"),
+            page("p-0", position = 0, title = "Oldest"),
+            page("p-1", position = 2, title = "Middle"),
+            PageEntity(
+                id = "sub-1",
+                notebookId = "notebook-1",
+                parentId = "subpage",
+                title = "Nested Subpage",
+                notes = "# Subpage",
+                position = 9999
+            )
+        )
+
+        val sorted = sortedTopLevelChapters(pages)
+        assertEquals(listOf("p-0", "p-1", "p-2"), sorted.map { it.id })
+        assertEquals(2, defaultChapterIndex(pages))
+        assertEquals(0, defaultChapterIndex(emptyList()))
+        assertEquals(0, defaultChapterIndex(listOf(page("only", position = 0))))
     }
 }
