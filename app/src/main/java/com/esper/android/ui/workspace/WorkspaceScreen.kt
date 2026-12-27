@@ -36,9 +36,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.esper.android.data.model.BookVolume
 import com.esper.android.data.model.CanvasEntity
 import com.esper.android.data.model.PageEntity
 import com.esper.android.data.model.QuestionEntity
+import com.esper.android.data.model.VolumeHelper
 import com.esper.android.ui.canvas.DrawingCanvasView
 import com.esper.android.ui.components.ConfirmDeleteDialog
 import com.esper.android.ui.components.EditorSkeleton
@@ -71,9 +73,14 @@ fun WorkspaceScreen(
     onOpenConfigureBook: () -> Unit = {},
     onNavigateBack: () -> Unit,
     onSelectPage: (Int) -> Unit,
-    onCreatePage: (title: String, parentId: String?) -> Unit,
+    onCreatePage: (title: String, parentId: String?, volume: Int) -> Unit,
     onDeletePage: (pageId: String) -> Unit,
     onReorderPages: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
+    volumes: List<BookVolume> = VolumeHelper.DEFAULT_VOLUMES,
+    onCreateVolume: (title: String?, onCreated: (Int) -> Unit) -> Unit = { _, _ -> },
+    onRenameVolume: (volumeNumber: Int, newTitle: String) -> Unit = { _, _ -> },
+    onDeleteVolume: (volumeNumber: Int) -> Unit = {},
+    onMovePageToVolume: (pageId: String, targetVolume: Int) -> Unit = { _, _ -> },
     onSaveNotes: suspend (pageId: String, content: String) -> Boolean,
     onAttachCanvas: (title: String, kind: String, payload: String) -> Unit,
     onDeleteCanvas: (canvasId: String) -> Unit,
@@ -121,7 +128,40 @@ fun WorkspaceScreen(
     var subpageStack by remember { mutableStateOf(listOf<String>()) }
     val currentSubpageId = subpageStack.lastOrNull()
 
+    val normalizedVolumes = remember(volumes, chapters) {
+        VolumeHelper.normalizeVolumes(
+            volumes,
+            chapters.associate { it.id to it.volume }
+        )
+    }
     val activeChapter = chapters.getOrNull(activePageIndex)
+    val activeChapterVolume = activeChapter?.volume ?: normalizedVolumes.first().number
+    var drawerVolume by remember { mutableIntStateOf(activeChapterVolume) }
+
+    LaunchedEffect(activeChapter?.id, activeChapter?.volume) {
+        val chVol = activeChapter?.volume
+        if (chVol != null) {
+            drawerVolume = chVol
+        }
+    }
+
+    LaunchedEffect(normalizedVolumes) {
+        if (normalizedVolumes.none { it.number == drawerVolume }) {
+            drawerVolume = activeChapter?.volume?.takeIf { v ->
+                normalizedVolumes.any { it.number == v }
+            } ?: normalizedVolumes.first().number
+        }
+    }
+
+    val activeVolumeMeta = remember(normalizedVolumes, activeChapterVolume) {
+        normalizedVolumes.find { it.number == activeChapterVolume } ?: normalizedVolumes.first()
+    }
+    val activeVolumeDisplayNum = remember(chapters, activeChapter, activeChapterVolume) {
+        val inVol = chapters.filter { it.volume == activeChapterVolume }
+        val idx = inVol.indexOfFirst { it.id == activeChapter?.id }
+        if (idx >= 0) idx + 1 else activePageIndex + 1
+    }
+
     val activePage = if (currentSubpageId != null) {
         subpagesMap[currentSubpageId] ?: pages.find { it.id == currentSubpageId }
     } else {
@@ -249,7 +289,11 @@ fun WorkspaceScreen(
                                     Text(notebookTitle, style = MaterialTheme.typography.titleSmall, maxLines = 1, color = TextPrimary)
                                     activePage?.let { page ->
                                         Text(
-                                            text = "${activePageIndex + 1}. ${page.title}",
+                                            text = if (normalizedVolumes.size > 1) {
+                                                "${activeVolumeMeta.title} \u00B7 $activeVolumeDisplayNum. ${page.title}"
+                                            } else {
+                                                "${activePageIndex + 1}. ${page.title}"
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                             color = IndigoGlow,
                                             maxLines = 1
@@ -751,6 +795,17 @@ fun WorkspaceScreen(
                     pages = chapters,
                     canvases = canvases,
                     activePageIndex = activePageIndex,
+                    volumes = normalizedVolumes,
+                    activeVolume = drawerVolume,
+                    onSelectVolume = { drawerVolume = it },
+                    onCreateVolume = { title ->
+                        onCreateVolume(title) { createdNum ->
+                            drawerVolume = createdNum
+                        }
+                    },
+                    onRenameVolume = onRenameVolume,
+                    onDeleteVolume = onDeleteVolume,
+                    onMovePageToVolume = onMovePageToVolume,
                     onSelectPage = { idx ->
                         guardNavigation {
                             subpageStack = emptyList()

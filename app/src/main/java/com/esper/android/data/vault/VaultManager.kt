@@ -15,10 +15,12 @@ import androidx.documentfile.provider.DocumentFile
 import com.esper.android.data.export.ImportedBook
 import com.esper.android.data.local.ActivityLogStore
 import com.esper.android.data.local.EsperDatabase
+import com.esper.android.data.model.BookVolume
 import com.esper.android.data.model.CanvasEntity
 import com.esper.android.data.model.NotebookEntity
 import com.esper.android.data.model.PageEntity
 import com.esper.android.data.model.QuestionEntity
+import com.esper.android.data.model.VolumeHelper
 import com.esper.android.data.model.WorkspaceEntity
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
@@ -1005,6 +1007,13 @@ class VaultManager(
                 val chapterDefaultViewsJson = try {
                     gson.toJson(metaMap["chapterDefaultViews"] ?: emptyMap<String, String>())
                 } catch (_: Exception) { "{}" }
+                val chapterVolumes = VolumeHelper.parseChapterVolumesFromAny(metaMap["chapterVolumes"])
+                val volumes = VolumeHelper.normalizeVolumes(
+                    VolumeHelper.parseVolumesFromAny(metaMap["volumes"]),
+                    chapterVolumes
+                )
+                val volumesJson = VolumeHelper.serializeVolumesToJson(volumes)
+                val defaultVolume = volumes.first().number
 
                 if (metaFile == null) {
                     val generated = linkedMapOf<String, Any?>(
@@ -1037,7 +1046,8 @@ class VaultManager(
                     updatedAt = updatedAt,
                     notesUpdatedAt = updatedAt,
                     lastOpenedAt = lastOpenedAt,
-                    chapterDefaultViewsJson = chapterDefaultViewsJson
+                    chapterDefaultViewsJson = chapterDefaultViewsJson,
+                    volumesJson = volumesJson
                 )
                 db.dao().upsertNotebook(notebook)
 
@@ -1054,13 +1064,15 @@ class VaultManager(
                     val content = readText(node) ?: ""
                     val chMatch = chapterRegex.matchEntire(node.name)
                     val chId = chMatch?.groupValues?.get(2) ?: pageId(bookId, node.name)
+                    val chVolume = (chapterVolumes[chId] ?: defaultVolume).coerceAtLeast(1)
                     PageEntity(
                         id = chId,
                         notebookId = bookId,
                         parentId = null,
                         title = extractChapterTitle(content, node.name, idx),
                         notes = content,
-                        position = idx
+                        position = idx,
+                        volume = chVolume
                     )
                 }
 
@@ -1175,7 +1187,11 @@ class VaultManager(
             }
         }
 
-    suspend fun createChapter(notebookId: String, title: String): PageEntity? = withContext(Dispatchers.IO) {
+    suspend fun createChapter(
+        notebookId: String,
+        title: String,
+        volume: Int = 1
+    ): PageEntity? = withContext(Dispatchers.IO) {
         mutex.withLock {
             val book = findBook(notebookId) ?: return@withLock null
             val chaptersDir = findChild(book, CHAPTERS_DIR) ?: createDirectory(book, CHAPTERS_DIR) ?: book
@@ -1187,7 +1203,20 @@ class VaultManager(
             val fileName = chapterFileName(nextIndex, chId, title)
             val content = "# $title\n\n"
             if (!writeText(chaptersDir, fileName, content, "text/markdown")) return@withLock null
-            touchBookMeta(book)
+
+            val targetVolume = volume.coerceAtLeast(1)
+            val metaNode = findChild(book, BOOK_META_FILE)
+            val meta = metaNode?.let { readText(it) }?.let { readMetaMap(it) } ?: linkedMapOf()
+            val chapterVolumes = VolumeHelper.parseChapterVolumesFromAny(meta["chapterVolumes"]).toMutableMap()
+            val rawVolumes = VolumeHelper.parseVolumesFromAny(meta["volumes"])
+            if (targetVolume == 1 && rawVolumes.none { it.number != 1 }) {
+                chapterVolumes.remove(chId)
+            } else {
+                chapterVolumes[chId] = targetVolume
+            }
+            val normalizedVolumes = VolumeHelper.normalizeVolumes(rawVolumes, chapterVolumes)
+            writeVolumesMetaLocked(notebookId, book, meta, normalizedVolumes, chapterVolumes)
+
             activityLogs?.log("ADD", "${bookPathPrefix(notebookId)}/$title")
             PageEntity(
                 id = chId,
@@ -1195,7 +1224,8 @@ class VaultManager(
                 parentId = null,
                 title = title,
                 notes = content,
-                position = existing.size
+                position = existing.size,
+                volume = targetVolume
             )
         }
     }
@@ -1244,9 +1274,182 @@ class VaultManager(
 
             if (target != null) {
                 deleteNode(target)
-                touchBookMeta(book)
+                val metaNode = findChild(book, BOOK_META_FILE)
+                val meta = metaNode?.let { readText(it) }?.let { readMetaMap(it) }
+                if (meta != null) {
+                    val chapterVolumes = VolumeHelper.parseChapterVolumesFromAny(meta["chapterVolumes"]).toMutableMap()
+                    if (chapterVolumes.remove(pageId) != null) {
+                        val rawVolumes = VolumeHelper.parseVolumesFromAny(meta["volumes"])
+                        writeVolumesMetaLocked(notebookId, book, meta, rawVolumes, chapterVolumes)
+                    } else {
+                        touchBookMeta(book)
+                    }
+                } else {
+                    touchBookMeta(book)
+                }
                 activityLogs?.log("DELETE", "$prefix/$existingTitle")
             }
+        }
+    }
+
+    // --------------------------------------------------------------- volumes
+
+    private suspend fun writeVolumesMetaLocked(
+        notebookId: String,
+        book: Node,
+        meta: MutableMap<String, Any?>,
+        volumes: List<BookVolume>,
+        chapterVolumes: Map<String, Int>
+    ): List<BookVolume> {
+        val now = System.currentTimeMillis()
+        val normalized = VolumeHelper.normalizeVolumes(volumes, chapterVolumes)
+        meta["volumes"] = normalized.map {
+            linkedMapOf<String, Any?>("number" to it.number, "title" to it.title)
+        }
+        if (chapterVolumes.isEmpty()) {
+            meta.remove("chapterVolumes")
+        } else {
+            meta["chapterVolumes"] = chapterVolumes.toSortedMap()
+        }
+        meta["updatedAt"] = now
+        writeText(book, BOOK_META_FILE, gson.toJson(meta), "application/json")
+        val volumesJson = VolumeHelper.serializeVolumesToJson(normalized)
+        db.dao().getNotebookById(notebookId)?.let { existing ->
+            db.dao().updateNotebook(existing.copy(volumesJson = volumesJson, updatedAt = now))
+        }
+        return normalized
+    }
+
+    suspend fun createVolume(
+        notebookId: String,
+        title: String? = null
+    ): BookVolume? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val book = findBook(notebookId) ?: return@withLock null
+            val metaNode = findChild(book, BOOK_META_FILE)
+            val meta = metaNode?.let { readText(it) }?.let { readMetaMap(it) } ?: linkedMapOf()
+            val chapterVolumes = VolumeHelper.parseChapterVolumesFromAny(meta["chapterVolumes"])
+            val currentVolumes = VolumeHelper.normalizeVolumes(
+                VolumeHelper.parseVolumesFromAny(meta["volumes"]),
+                chapterVolumes
+            )
+            val nextNumber = VolumeHelper.nextVolumeNumber(currentVolumes)
+            val finalTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+                ?: VolumeHelper.defaultTitle(nextNumber)
+            val created = BookVolume(nextNumber, finalTitle)
+            writeVolumesMetaLocked(
+                notebookId = notebookId,
+                book = book,
+                meta = meta,
+                volumes = currentVolumes + created,
+                chapterVolumes = chapterVolumes
+            )
+            activityLogs?.log("ADD", "${bookPathPrefix(notebookId)}/$finalTitle")
+            created
+        }
+    }
+
+    suspend fun renameVolume(
+        notebookId: String,
+        volumeNumber: Int,
+        newTitle: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val cleanTitle = newTitle.trim()
+            if (cleanTitle.isEmpty()) return@withLock false
+            val book = findBook(notebookId) ?: return@withLock false
+            val metaNode = findChild(book, BOOK_META_FILE)
+            val meta = metaNode?.let { readText(it) }?.let { readMetaMap(it) } ?: linkedMapOf()
+            val chapterVolumes = VolumeHelper.parseChapterVolumesFromAny(meta["chapterVolumes"])
+            val currentVolumes = VolumeHelper.normalizeVolumes(
+                VolumeHelper.parseVolumesFromAny(meta["volumes"]),
+                chapterVolumes
+            )
+            if (currentVolumes.none { it.number == volumeNumber }) return@withLock false
+            val updated = currentVolumes.map { vol ->
+                if (vol.number == volumeNumber) vol.copy(title = cleanTitle) else vol
+            }
+            writeVolumesMetaLocked(notebookId, book, meta, updated, chapterVolumes)
+            true
+        }
+    }
+
+    /**
+     * Deletes [volumeNumber] and reassigns any chapters inside it to the
+     * nearest remaining volume. Always keeps at least one volume in the book.
+     */
+    suspend fun deleteVolume(
+        notebookId: String,
+        volumeNumber: Int
+    ): Int? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val book = findBook(notebookId) ?: return@withLock null
+            val metaNode = findChild(book, BOOK_META_FILE)
+            val meta = metaNode?.let { readText(it) }?.let { readMetaMap(it) } ?: linkedMapOf()
+            val chapterVolumes = VolumeHelper.parseChapterVolumesFromAny(meta["chapterVolumes"]).toMutableMap()
+            val currentVolumes = VolumeHelper.normalizeVolumes(
+                VolumeHelper.parseVolumesFromAny(meta["volumes"]),
+                chapterVolumes
+            )
+            val fallbackVolume = VolumeHelper.fallbackVolumeAfterDelete(currentVolumes, volumeNumber)
+                ?: return@withLock null
+            val deletedTitle = currentVolumes.find { it.number == volumeNumber }?.title
+                ?: VolumeHelper.defaultTitle(volumeNumber)
+
+            val topLevelPages = db.dao().getPagesForNotebook(notebookId).filter { it.parentId == null }
+            for (page in topLevelPages) {
+                if (page.volume == volumeNumber) {
+                    if (fallbackVolume == 1 && currentVolumes.none { it.number != volumeNumber && it.number != 1 }) {
+                        chapterVolumes.remove(page.id)
+                    } else {
+                        chapterVolumes[page.id] = fallbackVolume
+                    }
+                }
+            }
+            val iter = chapterVolumes.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if (entry.value == volumeNumber) {
+                    if (fallbackVolume == 1 && currentVolumes.none { it.number != volumeNumber && it.number != 1 }) {
+                        iter.remove()
+                    } else {
+                        entry.setValue(fallbackVolume)
+                    }
+                }
+            }
+
+            val remaining = currentVolumes.filterNot { it.number == volumeNumber }
+            writeVolumesMetaLocked(notebookId, book, meta, remaining, chapterVolumes)
+            db.dao().reassignPagesVolume(notebookId, volumeNumber, fallbackVolume)
+            activityLogs?.log("DELETE", "${bookPathPrefix(notebookId)}/$deletedTitle")
+            fallbackVolume
+        }
+    }
+
+    suspend fun moveChapterToVolume(
+        notebookId: String,
+        pageId: String,
+        targetVolume: Int
+    ): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (targetVolume < 1) return@withLock false
+            val book = findBook(notebookId) ?: return@withLock false
+            val metaNode = findChild(book, BOOK_META_FILE)
+            val meta = metaNode?.let { readText(it) }?.let { readMetaMap(it) } ?: linkedMapOf()
+            val chapterVolumes = VolumeHelper.parseChapterVolumesFromAny(meta["chapterVolumes"]).toMutableMap()
+            val currentVolumes = VolumeHelper.normalizeVolumes(
+                VolumeHelper.parseVolumesFromAny(meta["volumes"]),
+                chapterVolumes
+            )
+            if (targetVolume == 1 && currentVolumes.none { it.number != 1 }) {
+                chapterVolumes.remove(pageId)
+            } else {
+                chapterVolumes[pageId] = targetVolume
+            }
+            val updatedVolumes = VolumeHelper.normalizeVolumes(currentVolumes, chapterVolumes)
+            writeVolumesMetaLocked(notebookId, book, meta, updatedVolumes, chapterVolumes)
+            db.dao().updatePageVolume(notebookId, pageId, targetVolume)
+            true
         }
     }
 
@@ -1404,6 +1607,7 @@ class VaultManager(
             val now = System.currentTimeMillis()
             val diskCover = persistCoverOnDisk(book, coverImage)
             val dbCover = dbCoverForBook(bookId, book, diskCover, coverImage)
+            val defaultVolumes = VolumeHelper.DEFAULT_VOLUMES
             val meta = linkedMapOf<String, Any?>(
                 "id" to bookId,
                 "title" to title,
@@ -1413,6 +1617,9 @@ class VaultManager(
                 "showTitleOnCover" to true,
                 "tags" to tags.split(",").map { it.trim() }.filter { it.isNotEmpty() },
                 "isPinned" to false,
+                "volumes" to defaultVolumes.map {
+                    linkedMapOf<String, Any?>("number" to it.number, "title" to it.title)
+                },
                 "createdAt" to now,
                 "updatedAt" to now
             )
@@ -1435,7 +1642,8 @@ class VaultManager(
                 tagsCsv = tags,
                 createdAt = now,
                 updatedAt = now,
-                notesUpdatedAt = now
+                notesUpdatedAt = now,
+                volumesJson = VolumeHelper.serializeVolumesToJson(defaultVolumes)
             )
             db.dao().upsertNotebook(notebook)
             db.dao().upsertPage(
@@ -1444,7 +1652,8 @@ class VaultManager(
                     notebookId = bookId,
                     title = "Introduction",
                     notes = chapterContent,
-                    position = 0
+                    position = 0,
+                    volume = 1
                 )
             )
             activityLogs?.log("ADD", "${ws.name}/$title")

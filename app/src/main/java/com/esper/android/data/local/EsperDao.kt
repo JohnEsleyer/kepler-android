@@ -112,6 +112,12 @@ interface EsperDao {
     @Query("UPDATE pages SET title = :title WHERE notebookId = :notebookId AND id = :pageId")
     suspend fun updatePageTitle(notebookId: String, pageId: String, title: String)
 
+    @Query("UPDATE pages SET volume = :volume WHERE notebookId = :notebookId AND id = :pageId")
+    suspend fun updatePageVolume(notebookId: String, pageId: String, volume: Int)
+
+    @Query("UPDATE pages SET volume = :toVolume WHERE notebookId = :notebookId AND volume = :fromVolume")
+    suspend fun reassignPagesVolume(notebookId: String, fromVolume: Int, toVolume: Int)
+
     @Query("DELETE FROM pages WHERE notebookId = :notebookId AND (id = :pageId OR parentId = :pageId)")
     suspend fun deletePageAndChildren(notebookId: String, pageId: String)
 

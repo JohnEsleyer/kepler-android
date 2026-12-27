@@ -936,6 +936,9 @@ class MainActivity : ComponentActivity() {
                                             emptyMap()
                                         }
                                     }
+                                    val volumes = remember(book.notebook.volumesJson) {
+                                        VolumeHelper.parseVolumesFromJson(book.notebook.volumesJson)
+                                    }
                                     WorkspaceScreen(
                                         notebookTitle = book.notebook.title,
                                         pages = book.pages,
@@ -983,10 +986,47 @@ onCreateSubpage = { subTitle ->
                                                 ).take(8)
                                             }
                                         },
-                                        onCreatePage = { title, _ ->
+                                        onCreatePage = { title, _, volume ->
                                             coroutineScope.launch {
-                                                val created = vaultManager.createChapter(book.notebook.id, title)
-                                                if (created != null) db.dao().upsertPage(created)
+                                                val created = vaultManager.createChapter(book.notebook.id, title, volume)
+                                                if (created != null) {
+                                                    db.dao().upsertPage(created)
+                                                    val updatedTopLevel = sortedTopLevelChapters(
+                                                        db.dao().getPagesForNotebook(book.notebook.id)
+                                                    )
+                                                    val newIdx = updatedTopLevel.indexOfFirst { it.id == created.id }
+                                                    if (newIdx >= 0) {
+                                                        activePageIndex = newIdx
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        volumes = volumes,
+                                        onCreateVolume = { vTitle, onCreated ->
+                                            coroutineScope.launch {
+                                                val created = vaultManager.createVolume(book.notebook.id, vTitle)
+                                                if (created != null) {
+                                                    onCreated(created.number)
+                                                    Toast.makeText(applicationContext, "Created ${created.title}", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        },
+                                        onRenameVolume = { volNum, newTitle ->
+                                            coroutineScope.launch {
+                                                vaultManager.renameVolume(book.notebook.id, volNum, newTitle)
+                                            }
+                                        },
+                                        onDeleteVolume = { volNum ->
+                                            coroutineScope.launch {
+                                                vaultManager.deleteVolume(book.notebook.id, volNum)
+                                            }
+                                        },
+                                        onMovePageToVolume = { pageId, targetVol ->
+                                            coroutineScope.launch {
+                                                vaultManager.moveChapterToVolume(book.notebook.id, pageId, targetVol)
+                                                val targetTitle = volumes.find { it.number == targetVol }?.title
+                                                    ?: VolumeHelper.defaultTitle(targetVol)
+                                                Toast.makeText(applicationContext, "Moved chapter to $targetTitle", Toast.LENGTH_SHORT).show()
                                             }
                                         },
                                         onDeletePage = { pageId ->

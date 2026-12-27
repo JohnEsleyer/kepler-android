@@ -27,7 +27,8 @@ data class NotebookEntity(
     val updatedAt: Long = System.currentTimeMillis(),
     @ColumnInfo(defaultValue = "0") val notesUpdatedAt: Long = 0L,
     @ColumnInfo(defaultValue = "0") val lastOpenedAt: Long = 0L,
-    @ColumnInfo(defaultValue = "'{}'") val chapterDefaultViewsJson: String = "{}"
+    @ColumnInfo(defaultValue = "'{}'") val chapterDefaultViewsJson: String = "{}",
+    @ColumnInfo(defaultValue = "'[]'") val volumesJson: String = "[]"
 )
 
 @Entity(
@@ -49,7 +50,8 @@ data class PageEntity(
     val parentId: String? = null,
     val title: String,
     val notes: String = "",
-    val position: Int = 0
+    val position: Int = 0,
+    @ColumnInfo(defaultValue = "1") val volume: Int = 1
 )
 
 @Entity(
