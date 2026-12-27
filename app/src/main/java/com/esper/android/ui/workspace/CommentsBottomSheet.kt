@@ -22,9 +22,7 @@ fun CommentsBottomSheet(
 ) {
     var commentText by remember { mutableStateOf("") }
     val mockComments = remember {
-        mutableStateListOf(
-            "Dr. Eleanor Arroway" to "The perihelion acceleration demonstrates areal velocity conservation perfectly."
-        )
+        mutableStateListOf<Pair<String, String>>()
     }
 
     ModalBottomSheet(
@@ -47,17 +45,26 @@ fun CommentsBottomSheet(
             Spacer(modifier = Modifier.height(14.dp))
 
             Column(modifier = Modifier.fillMaxWidth().weight(1f, fill = false)) {
-                mockComments.forEach { (author, text) ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = SpaceBlack,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(text = author, color = IndigoGlow, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                            Text(text = text, color = TextPrimary, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                if (mockComments.isEmpty()) {
+                    Text(
+                        text = "No comments yet.",
+                        color = TextMuted,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                } else {
+                    mockComments.forEach { (author, text) ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = SpaceBlack,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(text = author, color = IndigoGlow, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                                Text(text = text, color = TextPrimary, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
+                            }
                         }
                     }
                 }

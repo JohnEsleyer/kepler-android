@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -70,7 +71,14 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.esper.android.ui.components.KaTeXMathView
 import com.esper.android.ui.components.LocalReadOnlyMode
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.esper.android.ui.theme.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -246,6 +254,7 @@ private fun trailingNewlineOf(text: String): String = if (text.endsWith("\n")) "
 private val CodeBackground = Color(0xFF050811)
 private val CodeHeaderBackground = Color(0xFF0B1120)
 private val CodeTextColor = Color(0xFFE0E7FF)
+private val LexicalFlushScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
 @Composable
 fun ComposeLexicalEditor(
@@ -264,6 +273,8 @@ fun ComposeLexicalEditor(
     val context = LocalContext.current
     val currentOnContentChanged by rememberUpdatedState(onContentChanged)
     val currentOnHasUnsavedChangesChanged by rememberUpdatedState(onHasUnsavedChangesChanged)
+    val currentOnSave by rememberUpdatedState(onSave)
+    val currentReadOnly by rememberUpdatedState(readOnly)
 
     val textState = remember { mutableStateOf(initialMarkdown) }
     val rawText = textState.value
@@ -346,6 +357,7 @@ fun ComposeLexicalEditor(
 
     fun applyHistory(text: String) {
         editingKey = null
+        activeBlockEditBuffer = ""
         historyRevision++
         fieldValue = TextFieldValue(text, TextRange(text.length))
         textState.value = text
@@ -363,42 +375,24 @@ fun ComposeLexicalEditor(
         applyHistory(next)
     }
 
-    fun performManualSave() {
-        if (readOnly || isSaving) return
-        val save = onSave ?: return
-        val textToSave = textState.value
-        coroutineScope.launch {
-            isSaving = true
-            saveStatusMessage = null
-            try {
-                val serverConfirmed = save(textToSave)
-                lastSavedText = textToSave
-                saveStatusMessage = if (serverConfirmed) "Saved to cloud" else "Saved offline"
-                Toast.makeText(context, if (serverConfirmed) "Saved" else "Saved locally", Toast.LENGTH_SHORT).show()
-            } catch (e: Exception) {
-                Toast.makeText(context, "Save failed: ${e.localizedMessage ?: "Error"}", Toast.LENGTH_LONG).show()
-            } finally {
-                isSaving = false
-            }
-        }
-    }
-
-    fun commitBlockText(block: LexicalBlockNode, text: String) {
+    fun commitBlockText(block: LexicalBlockNode, text: String): String? {
         val checkboxMatch = SLASH_CHECKBOX_REGEX.matchEntire(text.trim())
         if (checkboxMatch != null) {
             val title = checkboxMatch.groupValues.getOrNull(1)?.trim().orEmpty()
-            commitText(LexicalSource.withEditableText(textState.value, block, "- [ ] $title"))
-            return
+            val updated = LexicalSource.withEditableText(textState.value, block, "- [ ] $title")
+            commitText(updated)
+            return updated
         }
         val match = SLASH_CODE_REGEX.matchEntire(text.trim())
         if (match != null) {
             val language = match.groupValues.getOrNull(1)?.ifBlank { null } ?: "cpp"
-            if (block is LexicalListItemNode) {
-                commitText(LexicalSource.attachCodeBlockToListItem(textState.value, block, language))
-                return
+            val updated = if (block is LexicalListItemNode) {
+                LexicalSource.attachCodeBlockToListItem(textState.value, block, language)
+            } else {
+                LexicalSource.withEditableText(textState.value, block, "```$language\n\n```")
             }
-            commitText(LexicalSource.withEditableText(textState.value, block, "```$language\n\n```"))
-            return
+            commitText(updated)
+            return updated
         }
         val pageMatch = Regex("""^/page(?:\s+(.+))?$""").matchEntire(text.trim())
         if (pageMatch != null && onCreateSubpage != null) {
@@ -416,22 +410,55 @@ fun ComposeLexicalEditor(
                         }
                     }
                 }
-                return
+                return updated
             }
         }
-        commitText(LexicalSource.withEditableText(textState.value, block, text))
+        val updated = LexicalSource.withEditableText(textState.value, block, text)
+        commitText(updated)
+        return updated
     }
 
-    fun finishEditingCurrentBlock() {
-        val curKey = editingKey ?: return
+    fun finishEditingCurrentBlock(
+        expectedKey: String? = null,
+        overrideBuffer: String? = null
+    ): String? {
+        val curKey = editingKey ?: return null
+        if (expectedKey != null && curKey != expectedKey) return null
         val active = displayBlocks.find { it.key == curKey }
+        val buffer = overrideBuffer ?: activeBlockEditBuffer
+        editingKey = null
+        activeBlockEditBuffer = ""
         if (active != null) {
             val originalText = LexicalSource.editableText(textState.value, active)
-            if (activeBlockEditBuffer != originalText) {
-                commitBlockText(active, activeBlockEditBuffer)
+            if (buffer != originalText) {
+                return commitBlockText(active, buffer)
             }
         }
-        editingKey = null
+        return null
+    }
+
+    fun performManualSave() {
+        if (readOnly || isSaving) return
+        val committed = finishEditingCurrentBlock()
+        if (committed != null) {
+            fieldValue = TextFieldValue(committed, TextRange(committed.length))
+        }
+        val save = onSave ?: return
+        val textToSave = textState.value
+        coroutineScope.launch {
+            isSaving = true
+            saveStatusMessage = null
+            try {
+                val serverConfirmed = save(textToSave)
+                lastSavedText = textToSave
+                saveStatusMessage = if (serverConfirmed) "Saved to cloud" else "Saved offline"
+                Toast.makeText(context, if (serverConfirmed) "Saved" else "Saved locally", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, "Save failed: ${e.localizedMessage ?: "Error"}", Toast.LENGTH_LONG).show()
+            } finally {
+                isSaving = false
+            }
+        }
     }
 
     fun commitToolbarAction(action: LexicalAction) {
@@ -508,12 +535,54 @@ fun ComposeLexicalEditor(
         }
     }
 
+    val currentFlushOnInterrupt by rememberUpdatedState<(Boolean) -> Unit> { detached ->
+        if (currentReadOnly) return@rememberUpdatedState
+        val committed = finishEditingCurrentBlock()
+        if (committed != null) {
+            fieldValue = TextFieldValue(committed, TextRange(committed.length))
+        }
+        val textToSave = committed ?: textState.value
+        val save = currentOnSave
+        if (save != null && textToSave != lastSavedText) {
+            LexicalFlushScope.launch {
+                try {
+                    val saved = save(textToSave)
+                    if (saved && !detached) {
+                        lastSavedText = textToSave
+                        if (textState.value == textToSave) {
+                            saveStatusMessage = "Saved"
+                        }
+                    }
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                currentFlushOnInterrupt(false)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            currentFlushOnInterrupt(true)
+        }
+    }
+
     LaunchedEffect(initialMarkdown) {
         if (textState.value == initialMarkdown) {
             if (lastSavedText != initialMarkdown) lastSavedText = initialMarkdown
             return@LaunchedEffect
         }
-        if (!hasUnsavedChanges) {
+        if (!hasUnsavedChanges && editingKey == null) {
             textState.value = initialMarkdown
             fieldValue = TextFieldValue(initialMarkdown, TextRange(initialMarkdown.length))
             editingKey = null
@@ -688,7 +757,18 @@ fun ComposeLexicalEditor(
                                     onEditBufferChanged = { fresh ->
                                         activeBlockEditBuffer = fresh
                                     },
+                                    onEditInterrupted = { key, buffer ->
+                                        val committed = finishEditingCurrentBlock(
+                                            expectedKey = key,
+                                            overrideBuffer = buffer
+                                        )
+                                        if (committed != null) {
+                                            fieldValue = TextFieldValue(committed, TextRange(committed.length))
+                                        }
+                                    },
                                     onPasteMarkdown = { pasted, selection, blockText ->
+                                        editingKey = null
+                                        activeBlockEditBuffer = ""
                                         val updated = LexicalSource.insertMarkdownAtBlock(
                                             currentMarkdown = textState.value,
                                             block = block,
@@ -698,7 +778,6 @@ fun ComposeLexicalEditor(
                                         )
                                         commitText(updated)
                                         fieldValue = TextFieldValue(updated, TextRange(updated.length))
-                                        editingKey = null
                                     },
                                     onLinkClicked = { url ->
                                         onLinkClicked?.invoke(url)
@@ -786,8 +865,9 @@ fun ComposeLexicalEditor(
                             }
                         },
                         onDelete = {
-                            commitText(LexicalSource.removeBlock(textState.value, currentEditingBlock))
                             editingKey = null
+                            activeBlockEditBuffer = ""
+                            commitText(LexicalSource.removeBlock(textState.value, currentEditingBlock))
                         },
                         onMoveUp = {
                             finishEditingCurrentBlock()
@@ -841,6 +921,7 @@ private fun BlockComponent(
     isEditing: Boolean,
     onStartEditing: () -> Unit,
     onEditBufferChanged: (String) -> Unit,
+    onEditInterrupted: (String, String) -> Unit = { _, _ -> },
     onPasteMarkdown: (String, TextRange, String) -> Unit,
     onLinkClicked: (String) -> Unit,
     onTimestampClicked: (Int) -> Unit,
@@ -902,6 +983,21 @@ private fun BlockComponent(
                 .padding(end = 56.dp) // Leave room for fixed center-right toolset
         ) {
         var pasteHandled by remember(block.key) { mutableStateOf(false) }
+        var wasFocused by remember(block.key) { mutableStateOf(false) }
+        var blurJob by remember(block.key) { mutableStateOf<Job?>(null) }
+        val blockScope = rememberCoroutineScope()
+        val latestBuffer by rememberUpdatedState(editBuffer.text)
+        val latestPasteHandled by rememberUpdatedState(pasteHandled)
+        val latestOnEditInterrupted by rememberUpdatedState(onEditInterrupted)
+
+        DisposableEffect(block.key) {
+            onDispose {
+                blurJob?.cancel()
+                if (!latestPasteHandled) {
+                    latestOnEditInterrupted(block.key, latestBuffer)
+                }
+            }
+        }
 
         BasicTextField(
                 value = editBuffer,
@@ -945,7 +1041,23 @@ private fun BlockComponent(
                     .fillMaxWidth()
                     .wrapContentHeight()
                     .padding(12.dp)
-                    .focusRequester(focusRequester),
+                    .focusRequester(focusRequester)
+                    .onFocusChanged { state ->
+                        if (state.isFocused) {
+                            blurJob?.cancel()
+                            blurJob = null
+                            wasFocused = true
+                        } else if (wasFocused) {
+                            blurJob?.cancel()
+                            blurJob = blockScope.launch {
+                                delay(150)
+                                wasFocused = false
+                                if (!latestPasteHandled) {
+                                    latestOnEditInterrupted(block.key, latestBuffer)
+                                }
+                            }
+                        }
+                    },
                 decorationBox = { innerTextField ->
                     Box {
                         if (editBuffer.text.isEmpty()) {
