@@ -13,17 +13,20 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Attachment
 import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -65,6 +68,7 @@ fun ChapterDrawerContent(
     var volumeToRename by remember { mutableStateOf<BookVolume?>(null) }
     var renameVolumeTitle by remember { mutableStateOf("") }
     var volumeToDelete by remember { mutableStateOf<BookVolume?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
 
     val normalizedVolumes = remember(volumes) { VolumeHelper.normalizeVolumes(volumes) }
     val currentVolumeMeta = remember(normalizedVolumes, activeVolume) {
@@ -80,6 +84,17 @@ fun ChapterDrawerContent(
     }
     val nextVolumeNum = remember(normalizedVolumes) {
         VolumeHelper.nextVolumeNumber(normalizedVolumes)
+    }
+    val normalizedQuery = searchQuery.trim()
+    val isSearching = normalizedQuery.isNotEmpty()
+    val visibleChapters = remember(volumeChapters, normalizedQuery) {
+        if (normalizedQuery.isEmpty()) {
+            volumeChapters
+        } else {
+            volumeChapters.filter { (_, page) ->
+                page.title.contains(normalizedQuery, ignoreCase = true)
+            }
+        }
     }
 
     ModalDrawerSheet(
@@ -275,8 +290,56 @@ fun ChapterDrawerContent(
                 }
             }
 
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search chapters...", color = TextMuted, fontSize = 12.sp) },
+                leadingIcon = {
+                    Icon(
+                        Icons.Default.Search,
+                        contentDescription = null,
+                        tint = TextMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(
+                            onClick = { searchQuery = "" },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Clear search",
+                                tint = TextMuted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
+                textStyle = TextStyle(fontSize = 12.sp, color = TextPrimary),
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = SpaceBlack,
+                    unfocusedContainerColor = SpaceBlack,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                    focusedBorderColor = IndigoAccent,
+                    unfocusedBorderColor = BorderSlate,
+                    cursorColor = IndigoAccent
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+            )
+
             Text(
-                text = "Use arrows to reorder chapters up & down",
+                text = if (isSearching) {
+                    "${visibleChapters.size} of ${volumeChapters.size} chapters match"
+                } else {
+                    "Use arrows to reorder chapters up & down"
+                },
                 color = TextMuted,
                 fontSize = 11.sp,
                 modifier = Modifier.padding(bottom = 10.dp)
@@ -322,15 +385,40 @@ fun ChapterDrawerContent(
                         }
                     }
                 }
+            } else if (visibleChapters.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "No chapters match \u201C$normalizedQuery\u201D",
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        TextButton(onClick = { searchQuery = "" }) {
+                            Text("Clear search", color = IndigoGlow, fontSize = 12.sp)
+                        }
+                    }
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     itemsIndexed(
-                        volumeChapters,
+                        visibleChapters,
                         key = { _, (globalIdx, p) -> "${p.id}_$globalIdx" }
                     ) { volIdx, (globalIndex, page) ->
+                        val volumePosition = volumeChapters
+                            .indexOfFirst { it.second.id == page.id }
+                            .takeIf { it >= 0 } ?: volIdx
                         val isSelected = globalIndex == activePageIndex
                         val isSubpage = page.parentId != null
                         val hasAttachment = canvases.any { it.assignedChapter == globalIndex + 1 }
@@ -354,7 +442,7 @@ fun ChapterDrawerContent(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text(
-                                        text = "${volIdx + 1}.",
+                                        text = "${volumePosition + 1}.",
                                         color = if (isSelected) IndigoGlow else TextMuted,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold,
@@ -382,38 +470,38 @@ fun ChapterDrawerContent(
 
                                 if (!isReadOnly) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (!isSubpage) {
+                                        if (!isSubpage && !isSearching) {
                                             IconButton(
                                                 onClick = {
-                                                    val prevGlobal = volumeChapters.getOrNull(volIdx - 1)?.first
+                                                    val prevGlobal = volumeChapters.getOrNull(volumePosition - 1)?.first
                                                     if (prevGlobal != null) {
                                                         onReorderPages(globalIndex, prevGlobal)
                                                     }
                                                 },
-                                                enabled = volIdx > 0,
+                                                enabled = volumePosition > 0,
                                                 modifier = Modifier.size(24.dp)
                                             ) {
                                                 Icon(
                                                     Icons.Default.KeyboardArrowUp,
                                                     contentDescription = "Move Up",
-                                                    tint = if (volIdx > 0) IndigoGlow else TextMuted.copy(alpha = 0.3f),
+                                                    tint = if (volumePosition > 0) IndigoGlow else TextMuted.copy(alpha = 0.3f),
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                             }
                                             IconButton(
                                                 onClick = {
-                                                    val nextGlobal = volumeChapters.getOrNull(volIdx + 1)?.first
+                                                    val nextGlobal = volumeChapters.getOrNull(volumePosition + 1)?.first
                                                     if (nextGlobal != null) {
                                                         onReorderPages(globalIndex, nextGlobal)
                                                     }
                                                 },
-                                                enabled = volIdx < volumeChapters.lastIndex,
+                                                enabled = volumePosition < volumeChapters.lastIndex,
                                                 modifier = Modifier.size(24.dp)
                                             ) {
                                                 Icon(
                                                     Icons.Default.KeyboardArrowDown,
                                                     contentDescription = "Move Down",
-                                                    tint = if (volIdx < volumeChapters.lastIndex) IndigoGlow else TextMuted.copy(alpha = 0.3f),
+                                                    tint = if (volumePosition < volumeChapters.lastIndex) IndigoGlow else TextMuted.copy(alpha = 0.3f),
                                                     modifier = Modifier.size(16.dp)
                                                 )
                                             }
