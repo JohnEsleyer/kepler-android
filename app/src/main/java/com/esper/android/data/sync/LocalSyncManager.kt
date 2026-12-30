@@ -534,20 +534,37 @@ class LocalSyncManager(
                 message = "Installing received state..."
             )
 
-            val (files, installed) = extractZipAtomically(tempZip, rootDir, ctrl.cancelled)
-            if (!installed) {
-                val msg = "Failed to install received state."
-                updateState(phase = "error", received = receivedBytes, percent = 0, message = msg)
-                respondJson(
-                    output, HttpURLConnection.HTTP_INTERNAL_ERROR,
-                    gson.toJson(mapOf("success" to false, "message" to msg))
-                )
-                return
+            val isSQLite = com.esper.android.data.local.KeplerSQLiteBridge.hasSQLiteHeader(tempZip)
+            val files: Int
+            if (isSQLite) {
+                try {
+                    runBlocking { vaultManager.importSQLiteSnapshot(tempZip) }
+                    files = 1
+                } catch (e: Exception) {
+                    val msg = "Failed to install received SQLite database: ${e.message ?: "error"}"
+                    updateState(phase = "error", received = receivedBytes, percent = 0, message = msg)
+                    respondJson(
+                        output, HttpURLConnection.HTTP_INTERNAL_ERROR,
+                        gson.toJson(mapOf("success" to false, "message" to msg))
+                    )
+                    return
+                }
+            } else {
+                val (extractedFiles, installed) = extractZipAtomically(tempZip, rootDir, ctrl.cancelled)
+                if (!installed) {
+                    val msg = "Failed to install received state."
+                    updateState(phase = "error", received = receivedBytes, percent = 0, message = msg)
+                    respondJson(
+                        output, HttpURLConnection.HTTP_INTERNAL_ERROR,
+                        gson.toJson(mapOf("success" to false, "message" to msg))
+                    )
+                    return
+                }
+                files = extractedFiles
+                try {
+                    runBlocking { vaultManager.syncWorkspaceToLocalDatabase() }
+                } catch (_: Exception) {}
             }
-
-            try {
-                runBlocking { vaultManager.syncWorkspaceToLocalDatabase() }
-            } catch (_: Exception) {}
             try { onStateReplaced() } catch (_: Exception) {}
 
             updateState(
@@ -816,15 +833,14 @@ class LocalSyncManager(
                 return SyncTransferResult(success = false, message = message)
             }
 
-            onProgress(SyncProgress("compressing", 15, "Packaging state..."))
-            val zipFile = File(appContext.cacheDir, "kepler-transfer-${System.nanoTime()}.zip")
+            onProgress(SyncProgress("compressing", 15, "Creating SQLite snapshot..."))
+            val zipFile = File(appContext.cacheDir, "kepler-transfer-${System.nanoTime()}.db")
             val fileCount = try {
-                createZip(rootPath, zipFile) { pct ->
-                    onProgress(SyncProgress("compressing", 15 + pct * 35 / 100, "Packaging state..."))
-                }
+                runBlocking { vaultManager.exportSQLiteSnapshot(zipFile) }
+                1
             } catch (e: Exception) {
                 zipFile.delete()
-                val message = "Packaging failed: ${e.message ?: "error"}"
+                val message = "Snapshot failed: ${e.message ?: "error"}"
                 onProgress(SyncProgress("error", 0, message))
                 return SyncTransferResult(success = false, message = message)
             }
@@ -838,7 +854,8 @@ class LocalSyncManager(
                     doOutput = true
                     connectTimeout = 10_000
                     readTimeout = 30 * 60 * 1000
-                    setRequestProperty("Content-Type", "application/zip")
+                    setRequestProperty("Content-Type", "application/x-sqlite3")
+                    setRequestProperty("X-Kepler-Format", "sqlite")
                     setRequestProperty("X-Kepler-Root-Name", URLEncoder.encode(localRootName, "UTF-8"))
                     setRequestProperty("X-Kepler-Sender-Name", URLEncoder.encode(info.name, "UTF-8"))
                     setRequestProperty("X-Kepler-Sender-Platform", URLEncoder.encode(info.platform, "UTF-8"))

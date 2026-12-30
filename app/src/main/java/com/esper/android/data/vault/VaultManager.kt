@@ -171,6 +171,68 @@ class VaultManager(
         activityLogs?.log(action, targetPath)
     }
 
+    fun getDatabaseSizeBytes(): Long =
+        com.esper.android.data.local.KeplerSQLiteBridge.getDatabaseSizeBytes(context)
+
+    suspend fun exportSQLiteSnapshot(destFile: File): Int = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val rootName = getRootName().ifBlank { "Kepler-Main" }
+            val activeWsId = getActiveWorkspaceLocked()?.id.orEmpty()
+            com.esper.android.data.local.KeplerSQLiteBridge.exportToSQLiteFile(
+                esperDb = db,
+                logStore = activityLogs,
+                rootName = rootName,
+                activeWorkspaceId = activeWsId,
+                destFile = destFile
+            )
+        }
+    }
+
+    suspend fun importSQLiteSnapshot(srcFile: File): com.esper.android.data.local.KeplerSQLiteBridge.ImportResult =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val result = com.esper.android.data.local.KeplerSQLiteBridge.importFromSQLiteFile(
+                    srcFile = srcFile,
+                    esperDb = db,
+                    logStore = activityLogs
+                )
+                if (result.activeWorkspaceId.isNotBlank()) {
+                    prefs.edit().putString(KEY_ACTIVE_WORKSPACE_ID, result.activeWorkspaceId).apply()
+                }
+                result
+            }
+        }
+
+    suspend fun exportDatabaseToDownloads(): String = withContext(Dispatchers.IO) {
+        val fileName = "kepler-backup-${System.currentTimeMillis() / 1000}.db"
+        val tempFile = File(context.cacheDir, fileName)
+        try {
+            exportSQLiteSnapshot(tempFile)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/x-sqlite3")
+                    put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                }
+                val resolver = context.contentResolver
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw java.io.IOException("Failed to create Downloads entry")
+                resolver.openOutputStream(uri)?.use { out ->
+                    tempFile.inputStream().use { input -> input.copyTo(out) }
+                } ?: throw java.io.IOException("Failed to open output stream for backup")
+                "Downloads/$fileName"
+            } else {
+                val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                downloadsDir.mkdirs()
+                val outFile = File(downloadsDir, fileName)
+                tempFile.copyTo(outFile, overwrite = true)
+                outFile.absolutePath
+            }
+        } finally {
+            tempFile.delete()
+        }
+    }
+
     companion object {
         const val KEY_ACTIVE_WORKSPACE_ID = "active_workspace_id"
         const val KEY_ROOT_URI = "root_tree_uri"
