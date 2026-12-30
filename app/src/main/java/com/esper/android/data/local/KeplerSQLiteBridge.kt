@@ -3,6 +3,7 @@ package com.esper.android.data.local
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.net.Uri
 import android.util.Base64
 import androidx.room.withTransaction
 import com.esper.android.data.model.BookVolume
@@ -215,13 +216,44 @@ object KeplerSQLiteBridge {
         }
     }
 
-    fun getDatabaseSizeBytes(context: Context, dbName: String = "kepler_offline.db"): Long {
+    fun getDatabaseSizeBytes(
+        context: Context,
+        dbName: String = "kepler_offline.db",
+        coverImages: Collection<String?>? = null
+    ): Long {
         val mainFile = context.getDatabasePath(dbName)
         var total = 0L
         for (suffix in listOf("", "-wal", "-shm")) {
             val f = File(mainFile.absolutePath + suffix)
             if (f.exists() && f.isFile) {
                 total += f.length()
+            }
+        }
+
+        // Cover images synced from disk are cached as separate .cover files
+        // under filesDir/covers (inline data: URIs already live inside the DB).
+        if (coverImages != null) {
+            val seenPaths = HashSet<String>()
+            for (raw in coverImages) {
+                val uri = raw?.trim().orEmpty()
+                if (!uri.startsWith("file://", ignoreCase = true)) continue
+                val path = try {
+                    Uri.parse(uri).path
+                } catch (_: Exception) {
+                    uri.substring(7)
+                } ?: continue
+                if (path.isBlank() || !seenPaths.add(path)) continue
+                val imgFile = File(path)
+                if (imgFile.exists() && imgFile.isFile) {
+                    total += imgFile.length()
+                }
+            }
+        } else {
+            val coversDir = File(context.filesDir, "covers")
+            if (coversDir.exists() && coversDir.isDirectory) {
+                coversDir.walkTopDown().forEach { f ->
+                    if (f.isFile) total += f.length()
+                }
             }
         }
         return total

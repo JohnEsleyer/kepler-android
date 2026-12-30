@@ -171,8 +171,11 @@ class VaultManager(
         activityLogs?.log(action, targetPath)
     }
 
-    fun getDatabaseSizeBytes(): Long =
-        com.esper.android.data.local.KeplerSQLiteBridge.getDatabaseSizeBytes(context)
+    fun getDatabaseSizeBytes(coverImages: Collection<String?>? = null): Long =
+        com.esper.android.data.local.KeplerSQLiteBridge.getDatabaseSizeBytes(
+            context = context,
+            coverImages = coverImages
+        )
 
     suspend fun exportSQLiteSnapshot(destFile: File): Int = withContext(Dispatchers.IO) {
         mutex.withLock {
@@ -236,6 +239,7 @@ class VaultManager(
     companion object {
         const val KEY_ACTIVE_WORKSPACE_ID = "active_workspace_id"
         const val KEY_ROOT_URI = "root_tree_uri"
+        const val KEY_CUSTOM_ROOT_NAME = "custom_root_name"
         const val BOOK_META_FILE = "book.json"
         const val QUESTIONS_FILE = "questions.json"
         const val VISUALS_DIR = "visuals"
@@ -495,6 +499,8 @@ class VaultManager(
 
     fun getRootName(): String {
         val rootUriStr = getRootUriString() ?: return ""
+        val custom = prefs.getString(KEY_CUSTOM_ROOT_NAME, null)?.trim()
+        if (!custom.isNullOrEmpty()) return custom
         val display = WorkspacePathHelper.getDisplayPath(rootUriStr)
         if (display.isNotBlank()) return File(display).name
         return try {
@@ -503,6 +509,21 @@ class VaultManager(
             else DocumentFile.fromSingleUri(context, uri)
             doc?.name ?: ""
         } catch (_: Exception) { "" }
+    }
+
+    fun getConfiguredRootName(): String {
+        val custom = prefs.getString(KEY_CUSTOM_ROOT_NAME, null)?.trim()
+        if (!custom.isNullOrEmpty()) return custom
+        return getRootName()
+    }
+
+    fun setRootName(name: String) {
+        val clean = name.trim()
+        if (clean.isEmpty()) {
+            prefs.edit().remove(KEY_CUSTOM_ROOT_NAME).apply()
+        } else {
+            prefs.edit().putString(KEY_CUSTOM_ROOT_NAME, clean).apply()
+        }
     }
 
     fun getRootDisplayPath(): String {

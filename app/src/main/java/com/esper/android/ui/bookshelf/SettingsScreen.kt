@@ -10,7 +10,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -45,6 +48,8 @@ fun SettingsScreen(
     workspaceName: String,
     databaseSizeBytes: Long,
     notebookCount: Int,
+    rootName: String = "",
+    onUpdateRootName: (String) -> Unit = {},
     onExportDatabase: () -> Unit,
     onImportDatabase: (Uri) -> Unit,
     onImportPackage: (Uri) -> Unit,
@@ -53,6 +58,7 @@ fun SettingsScreen(
     onOpenActivityLogs: () -> Unit = {},
     onNavigateBack: () -> Unit
 ) {
+    var rootNameInput by remember(rootName) { mutableStateOf(rootName) }
     val importPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -173,6 +179,81 @@ fun SettingsScreen(
                             value = formatBytes(databaseSizeBytes),
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                }
+            }
+
+            // LAN Sync Root Name section
+            SettingsSection(title = "LAN SYNC") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Root name",
+                            color = TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "Must match your other device's root name exactly to transfer over LAN. Leave blank and reset to use the folder name.",
+                            color = TextMuted,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val trimmed = rootNameInput.trim()
+                        val hasChanged = trimmed != rootName
+                        OutlinedTextField(
+                            value = rootNameInput,
+                            onValueChange = { rootNameInput = it },
+                            singleLine = true,
+                            placeholder = { Text("e.g. Kepler-Main", color = TextMuted, fontSize = 13.sp) },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(
+                                onDone = {
+                                    if (hasChanged) {
+                                        onUpdateRootName(trimmed)
+                                        if (trimmed.isEmpty()) rootNameInput = rootName
+                                    }
+                                }
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = TextPrimary,
+                                unfocusedTextColor = TextPrimary,
+                                focusedContainerColor = SpaceBlack,
+                                unfocusedContainerColor = SpaceBlack,
+                                focusedBorderColor = IndigoAccent,
+                                unfocusedBorderColor = BorderSlate,
+                                cursorColor = IndigoGlow
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                onUpdateRootName(trimmed)
+                                if (trimmed.isEmpty()) rootNameInput = rootName
+                            },
+                            enabled = hasChanged,
+                            colors = ButtonDefaults.buttonColors(containerColor = IndigoAccent),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Text(
+                                text = if (trimmed.isEmpty()) "Reset" else "Save",
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }

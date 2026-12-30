@@ -791,11 +791,33 @@ class MainActivity : ComponentActivity() {
 
                     ActiveScreen.SETTINGS -> {
                         val currentWs = activeWorkspace
-                        var dbSizeBytes by remember { mutableStateOf(vaultManager.getDatabaseSizeBytes()) }
+                        var dbSizeBytes by remember { mutableStateOf(0L) }
+                        var sizeRefreshKey by remember { mutableIntStateOf(0) }
+                        val allCoverImages = remember(allNotebooks) {
+                            allNotebooks.map { it.coverImage }
+                        }
+                        LaunchedEffect(allCoverImages, sizeRefreshKey) {
+                            dbSizeBytes = withContext(Dispatchers.IO) {
+                                vaultManager.getDatabaseSizeBytes(allCoverImages)
+                            }
+                        }
+                        var configuredRootName by remember { mutableStateOf(vaultManager.getConfiguredRootName()) }
                         SettingsScreen(
                             workspaceName = currentWs?.name ?: "Kepler Database",
                             databaseSizeBytes = dbSizeBytes,
                             notebookCount = notebooks.size,
+                            rootName = configuredRootName,
+                            onUpdateRootName = { newName ->
+                                vaultManager.setRootName(newName)
+                                refreshRootInfo()
+                                configuredRootName = vaultManager.getConfiguredRootName()
+                                val msg = if (newName.isBlank()) {
+                                    "Root name reset to ${configuredRootName.ifBlank { "folder name" }}"
+                                } else {
+                                    "Root name updated: $configuredRootName"
+                                }
+                                Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
+                            },
                             onExportDatabase = {
                                 coroutineScope.launch {
                                     try {
@@ -830,7 +852,7 @@ class MainActivity : ComponentActivity() {
                                                 dest.name
                                             }
                                         }
-                                        dbSizeBytes = vaultManager.getDatabaseSizeBytes()
+                                        sizeRefreshKey++
                                         Toast.makeText(
                                             applicationContext,
                                             "Exported $savedName ($chapters chapters)",
@@ -857,7 +879,7 @@ class MainActivity : ComponentActivity() {
                                                 tmpFile.delete()
                                             }
                                         }
-                                        dbSizeBytes = vaultManager.getDatabaseSizeBytes()
+                                        sizeRefreshKey++
                                         refreshRootInfo()
                                         Toast.makeText(
                                             applicationContext,
@@ -881,7 +903,7 @@ class MainActivity : ComponentActivity() {
                                             ZipImporter.importPackage(applicationContext, uri, db, ws.id)
                                         }
                                         vaultManager.importBook(imported)
-                                        dbSizeBytes = vaultManager.getDatabaseSizeBytes()
+                                        sizeRefreshKey++
                                         Toast.makeText(applicationContext, "Imported: ${imported.title}", Toast.LENGTH_SHORT).show()
                                         openBookDirect(imported.id)
                                     } catch (e: Exception) {
@@ -895,7 +917,7 @@ class MainActivity : ComponentActivity() {
                             onDeleteOrphans = { bId, ids ->
                                 coroutineScope.launch {
                                     vaultManager.deleteOrphanSubpages(bId, ids)
-                                    dbSizeBytes = vaultManager.getDatabaseSizeBytes()
+                                    sizeRefreshKey++
                                     Toast.makeText(applicationContext, "Cleaned up ${ids.size} orphaned subpages", Toast.LENGTH_SHORT).show()
                                 }
                             },
