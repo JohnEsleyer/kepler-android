@@ -2,7 +2,7 @@
 # Kepler 🪐
 
 > **Interactive science and knowledge notebooks for Android.**  
-> Pair rich Markdown chapters with embedded simulations, KaTeX formulas, active recall flashcards, and open folder-backed vaults.
+> Pair rich Markdown chapters with embedded simulations, KaTeX formulas, active recall flashcards, and a single-file SQLite database compatible with Kepler Desktop.
 
 ---
 
@@ -33,10 +33,10 @@ No account. No cloud dependency. No data lock-in.
 - **Concept Verification:** Store prompt-and-answer flashcard questions alongside your chapters inside each notebook.
 - **Focused Review:** Drill key laws, formulas, and derivations without leaving your reading workspace.
 
-### 📂 Open Vault Architecture (Zero Lock-In)
-- **Ordinary Files on Disk:** A Kepler notebook is simply a directory containing `.md` files, a clean `book.json` metadata file, and optional `visuals/` and `questions.json`.
-- **Interoperability:** Mount your workspace in Obsidian, VS Code, Git, Pandoc, or Syncthing. Edit on your desktop, inspect on your phone.
-- **Storage Access Framework (SAF):** Pick any storage directory or SD card tree on Android.
+### 🗄️ Single-File SQLite Storage (Desktop Compatible)
+- **Portable Database:** All workspaces, books, chapters, subpages, questions, visuals, and activity logs live in a single SQLite database matching `kepler-desktop`'s schema.
+- **Export & Import `.db` Snapshots:** Move your entire library cleanly between Kepler Desktop and Kepler Android via `.db` snapshots or local sync.
+- **Package Import:** Still supports importing book packages (`.zip` / `.json`).
 
 ### 🎨 Curated Bookshelf UI
 - **Preset & Custom Covers:** Choose from thematic presets (*Celestial*, *Quantum*, *Solar*, *Midnight*, *Nebula*, *Crimson*) or attach custom cover illustrations.

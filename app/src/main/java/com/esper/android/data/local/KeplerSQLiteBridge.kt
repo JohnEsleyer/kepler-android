@@ -215,7 +215,7 @@ object KeplerSQLiteBridge {
         }
     }
 
-    fun getDatabaseSizeBytes(context: Context, dbName: String = "esper.db"): Long {
+    fun getDatabaseSizeBytes(context: Context, dbName: String = "kepler_offline.db"): Long {
         val mainFile = context.getDatabasePath(dbName)
         var total = 0L
         for (suffix in listOf("", "-wal", "-shm")) {

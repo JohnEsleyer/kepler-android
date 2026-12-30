@@ -336,9 +336,6 @@ fun BookshelfScreen(
                         ) {
                             items(filteredWorkspaces, key = { it.id }) { ws ->
                                 val isSelected = ws.id == activeWorkspace?.id
-                                val displayPath = remember(ws.treeUriString) {
-                                    WorkspacePathHelper.getDisplayPath(ws.treeUriString)
-                                }
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (isSelected) SurfaceSlate else Color.Transparent,
@@ -367,16 +364,6 @@ fun BookshelfScreen(
                                                 fontSize = 13.sp,
                                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                             )
-                                            if (displayPath.isNotEmpty()) {
-                                                Text(
-                                                    displayPath,
-                                                    color = TextMuted,
-                                                    fontSize = 10.sp,
-                                                    fontFamily = FontFamily.Monospace,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
                                         }
                                         if (isSelected) {
                                             Icon(Icons.Default.Check, contentDescription = "Active", tint = EmeraldSync, modifier = Modifier.size(16.dp))
@@ -758,15 +745,11 @@ fun BookshelfScreen(
                         }
                     }
 
-                    // Workspace Header, Path Chip & Sort
+                    // Workspace Header & Sort
                     val headerTitle = when {
                         selectedTagFilter.equals("Bookmarks", ignoreCase = true) -> "Bookmarks"
                         selectedTagFilter != "All" -> selectedTagFilter
                         else -> activeWorkspace.name
-                    }
-
-                    val folderPath = remember(activeWorkspace.treeUriString) {
-                        WorkspacePathHelper.getDisplayPath(activeWorkspace.treeUriString)
                     }
 
                     Column(
@@ -876,69 +859,6 @@ fun BookshelfScreen(
                                                 }
                                             )
                                         }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Folder path bar with Copy & Open in File Explorer buttons
-                        if (folderPath.isNotEmpty()) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = CosmicSlate,
-                                border = BorderStroke(1.dp, BorderSlate),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(top = 6.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Default.Folder,
-                                        contentDescription = null,
-                                        tint = IndigoGlow,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = folderPath,
-                                        color = TextSecondary,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    IconButton(
-                                        onClick = {
-                                            WorkspacePathHelper.copyPathToClipboard(context, folderPath)
-                                        },
-                                        modifier = Modifier.size(24.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.ContentCopy,
-                                            contentDescription = "Copy Path",
-                                            tint = TextMuted,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            WorkspacePathHelper.openFolderInFileManager(context, activeWorkspace.treeUriString)
-                                        },
-                                        modifier = Modifier.size(24.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Launch,
-                                            contentDescription = "Open in File Manager",
-                                            tint = EmeraldSync,
-                                            modifier = Modifier.size(14.dp)
-                                        )
                                     }
                                 }
                             }

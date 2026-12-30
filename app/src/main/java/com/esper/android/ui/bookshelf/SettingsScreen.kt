@@ -5,6 +5,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -19,60 +20,77 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.esper.android.data.vault.WorkspacePathHelper
 import com.esper.android.ui.theme.*
 import kotlinx.coroutines.launch
+import java.util.Locale
+
+private fun formatBytes(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024.0
+    if (kb < 1024.0) return String.format(Locale.US, "%.1f KB", kb)
+    val mb = kb / 1024.0
+    if (mb < 1024.0) return String.format(Locale.US, "%.2f MB", mb)
+    val gb = mb / 1024.0
+    return String.format(Locale.US, "%.2f GB", gb)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     workspaceName: String,
-    workspaceLocation: String,
+    databaseSizeBytes: Long,
     notebookCount: Int,
-    onRescanWorkspace: () -> Unit,
-    onSelectWorkspaceFolder: (Uri) -> Unit,
-    onExportZip: () -> Unit,
+    onExportDatabase: () -> Unit,
+    onImportDatabase: (Uri) -> Unit,
     onImportPackage: (Uri) -> Unit,
     onScanOrphans: (suspend () -> List<com.esper.android.data.vault.VaultManager.OrphanScanResult>)? = null,
     onDeleteOrphans: ((bookId: String, orphanIds: List<String>) -> Unit)? = null,
     onOpenActivityLogs: () -> Unit = {},
     onNavigateBack: () -> Unit
 ) {
-    val context = LocalContext.current
     val importPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri != null) onImportPackage(uri)
     }
 
-    val folderPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocumentTree()
+    val dbImportPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
-        if (uri != null) onSelectWorkspaceFolder(uri)
+        if (uri != null) onImportDatabase(uri)
     }
 
-    val displayPath = remember(workspaceLocation) {
-        WorkspacePathHelper.getDisplayPath(workspaceLocation)
-    }
     val coroutineScope = rememberCoroutineScope()
     var orphanScanResults by remember { mutableStateOf<List<com.esper.android.data.vault.VaultManager.OrphanScanResult>?>(null) }
     var isScanningOrphans by remember { mutableStateOf(false) }
 
     Scaffold(
+        containerColor = SpaceBlack,
         topBar = {
             TopAppBar(
-                title = { Text("Workspace & Settings", fontWeight = FontWeight.Bold, color = TextPrimary) },
+                title = {
+                    Text(
+                        "Settings",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp,
+                        color = TextPrimary
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextPrimary)
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = TextPrimary
+                        )
                     }
                 },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = CosmicSlate)
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = SpaceBlack)
             )
         }
     ) { innerPadding ->
@@ -80,285 +98,322 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .background(SpaceBlack)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
+            // Hero card: Active Workspace & Storage overview
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = CosmicSlate,
                 border = BorderStroke(1.dp, BorderSlate)
             ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
-                                .clip(CircleShape)
-                                .background(IndigoAccent),
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(IndigoAccent.copy(alpha = 0.2f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                Icons.Default.FolderOpen,
+                                Icons.Default.Storage,
                                 contentDescription = null,
-                                tint = Color.White,
+                                tint = IndigoGlow,
                                 modifier = Modifier.size(24.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = workspaceName,
                                 color = TextPrimary,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp
+                                fontSize = 17.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = if (displayPath.isNotEmpty()) "Kepler Folder Workspace" else "No Workspace Open",
-                                color = if (displayPath.isNotEmpty()) EmeraldSync else TextMuted,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(EmeraldSync)
+                                )
+                                Text(
+                                    text = "SQLite · Compatible with Kepler Desktop",
+                                    color = TextSecondary,
+                                    fontSize = 12.sp
+                                )
+                            }
                         }
                     }
 
-                    HorizontalDivider(color = BorderSlate.copy(alpha = 0.5f), thickness = 1.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        StatPill(
+                            label = "Books in workspace",
+                            value = notebookCount.toString(),
+                            modifier = Modifier.weight(1f)
+                        )
+                        StatPill(
+                            label = "Database size",
+                            value = formatBytes(databaseSizeBytes),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
 
-                    Text("• Stored books: $notebookCount", color = TextSecondary, fontSize = 12.sp)
+            // Database section
+            SettingsSection(title = "DATABASE") {
+                SettingsRow(
+                    icon = Icons.Default.Download,
+                    iconTint = IndigoGlow,
+                    title = "Export database snapshot",
+                    subtitle = "Save a portable .db file to Downloads",
+                    onClick = onExportDatabase
+                )
+                HorizontalDivider(
+                    color = BorderSlate.copy(alpha = 0.4f),
+                    modifier = Modifier.padding(start = 60.dp)
+                )
+                SettingsRow(
+                    icon = Icons.Default.Upload,
+                    iconTint = EmeraldSync,
+                    title = "Import database",
+                    subtitle = "Load a .db file from Kepler Desktop",
+                    onClick = { dbImportPicker.launch(arrayOf("*/*")) }
+                )
+                HorizontalDivider(
+                    color = BorderSlate.copy(alpha = 0.4f),
+                    modifier = Modifier.padding(start = 60.dp)
+                )
+                SettingsRow(
+                    icon = Icons.Default.Inventory2,
+                    iconTint = AmberGlow,
+                    title = "Import book package",
+                    subtitle = "Add a single book from .zip or .json",
+                    onClick = { importPicker.launch("*/*") }
+                )
+            }
 
-                    if (displayPath.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "Folder Path on Device:",
-                                color = TextMuted,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = SurfaceSlate,
-                                border = BorderStroke(1.dp, BorderSlate),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = displayPath,
-                                        color = TextPrimary,
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        lineHeight = 15.sp,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    IconButton(
-                                        onClick = {
-                                            WorkspacePathHelper.copyPathToClipboard(context, displayPath)
-                                        },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.ContentCopy,
-                                            contentDescription = "Copy Path",
-                                            tint = IndigoGlow,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = {
-                                            WorkspacePathHelper.openFolderInFileManager(context, workspaceLocation)
-                                        },
-                                        modifier = Modifier.size(28.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Launch,
-                                            contentDescription = "Open in File Manager",
-                                            tint = EmeraldSync,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
+            // Maintenance section
+            SettingsSection(title = "MAINTENANCE") {
+                if (onScanOrphans != null) {
+                    SettingsRow(
+                        icon = Icons.Default.CleaningServices,
+                        iconTint = IndigoGlow,
+                        title = if (isScanningOrphans) "Scanning subpages…" else "Clean up orphan subpages",
+                        subtitle = "Find unreferenced subpages across all books",
+                        enabled = !isScanningOrphans,
+                        onClick = {
+                            coroutineScope.launch {
+                                isScanningOrphans = true
+                                try {
+                                    orphanScanResults = onScanOrphans()
+                                } finally {
+                                    isScanningOrphans = false
                                 }
                             }
                         }
-                    } else {
-                        Text(
-                            text = "No workspace folder selected yet. Tap below to choose a folder.",
-                            color = TextMuted,
-                            fontSize = 11.sp
-                        )
-                    }
-
-                    Text(
-                        text = "• Books are local directories containing Markdown chapters (*.md), book.json metadata, and visuals/ companions.",
-                        color = IndigoGlow,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp
                     )
-                }
-            }
 
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = CosmicSlate,
-                border = BorderStroke(1.dp, BorderSlate)
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Workspace Storage", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-
-                    if (displayPath.isNotEmpty()) {
-                        Button(
-                            onClick = onRescanWorkspace,
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoAccent),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Re-scan workspace & index")
-                        }
-                    }
-
-                    OutlinedButton(
-                        onClick = { folderPicker.launch(null) },
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = IndigoGlow),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (displayPath.isNotEmpty()) "Change workspace folder" else "Open workspace folder")
-                    }
-                }
-            }
-
-            if (onScanOrphans != null) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = CosmicSlate,
-                    border = BorderStroke(1.dp, BorderSlate)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Universal Orphan Subpages Scanner", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text(
-                            text = "Scans all books for subpages (<id>.md) whose links do not exist in any chapter or sibling subpage.",
-                            color = TextSecondary,
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp
+                    orphanScanResults?.let { results ->
+                        val total = results.sumOf { it.orphanPageIds.size }
+                        HorizontalDivider(
+                            color = BorderSlate.copy(alpha = 0.4f),
+                            modifier = Modifier.padding(horizontal = 16.dp)
                         )
-
-                        Button(
-                            onClick = {
-                                coroutineScope.launch {
-                                    isScanningOrphans = true
-                                    try {
-                                        orphanScanResults = onScanOrphans()
-                                    } finally {
-                                        isScanningOrphans = false
-                                    }
-                                }
-                            },
-                            enabled = !isScanningOrphans && displayPath.isNotEmpty(),
-                            colors = ButtonDefaults.buttonColors(containerColor = IndigoAccent),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(if (isScanningOrphans) "Scanning..." else "Scan for Orphan Subpages")
-                        }
-
-                        orphanScanResults?.let { results ->
-                            val total = results.sumOf { it.orphanPageIds.size }
                             if (total == 0) {
-                                Text("No orphaned subpages found! All child pages are referenced.", color = EmeraldSync, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "All subpages are properly linked.",
+                                    color = EmeraldSync,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
                             } else {
-                                Text("Found $total unreferenced subpages across ${results.size} notebooks:", color = AmberGlow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "Found $total unreferenced subpages in ${results.size} book(s):",
+                                    color = AmberGlow,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                                 results.forEach { res ->
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Text("${res.bookTitle}: ${res.orphanPageIds.size} orphans", color = TextPrimary, fontSize = 11.sp)
+                                        Text(
+                                            "${res.bookTitle} (${res.orphanPageIds.size})",
+                                            color = TextPrimary,
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
                                         TextButton(
                                             onClick = {
                                                 onDeleteOrphans?.invoke(res.bookId, res.orphanPageIds)
                                                 orphanScanResults = orphanScanResults?.filterNot { it.bookId == res.bookId }
                                             }
                                         ) {
-                                            Text("Clean Up", color = RoseRuby, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            Text("Clean up", color = RoseRuby, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                         }
                                     }
                                 }
                             }
                         }
                     }
-                }
-            }
 
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = CosmicSlate,
-                border = BorderStroke(1.dp, BorderSlate)
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Archive & Packages", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-
-                    Button(
-                        onClick = onExportZip,
-                        enabled = displayPath.isNotEmpty(),
-                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldSync),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Export workspace as ZIP")
-                    }
-
-                    OutlinedButton(
-                        onClick = { importPicker.launch("*/*") },
-                        enabled = displayPath.isNotEmpty(),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldSync),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Upload, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Import book package (.zip / .json)")
-                    }
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = CosmicSlate,
-                border = BorderStroke(1.dp, BorderSlate)
-            ) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Activity Logs", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text(
-                        text = "View a chronological terminal log of added and deleted workspaces, notebooks, and chapters.",
-                        color = TextSecondary,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp
+                    HorizontalDivider(
+                        color = BorderSlate.copy(alpha = 0.4f),
+                        modifier = Modifier.padding(start = 60.dp)
                     )
-                    OutlinedButton(
-                        onClick = onOpenActivityLogs,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = IndigoGlow),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Terminal, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Open Activity Logs")
-                    }
                 }
+
+                SettingsRow(
+                    icon = Icons.Default.Terminal,
+                    iconTint = TextSecondary,
+                    title = "Activity logs",
+                    subtitle = "Inspect added and deleted items",
+                    onClick = onOpenActivityLogs
+                )
             }
+
+            Spacer(modifier = Modifier.height(12.dp))
         }
+    }
+}
+
+@Composable
+private fun StatPill(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = SurfaceSlate,
+        border = BorderStroke(1.dp, BorderSlate.copy(alpha = 0.6f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = value,
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 20.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = label,
+                color = TextMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun SettingsSection(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            color = TextMuted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 1.sp,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = CosmicSlate,
+            border = BorderStroke(1.dp, BorderSlate)
+        ) {
+            Column(content = content)
+        }
+    }
+}
+
+@Composable
+private fun SettingsRow(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(iconTint.copy(alpha = 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = if (enabled) iconTint else TextMuted,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = if (enabled) TextPrimary else TextMuted,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = subtitle,
+                color = TextMuted,
+                fontSize = 12.sp
+            )
+        }
+        Icon(
+            Icons.Default.ChevronRight,
+            contentDescription = null,
+            tint = TextMuted,
+            modifier = Modifier.size(20.dp)
+        )
     }
 }
