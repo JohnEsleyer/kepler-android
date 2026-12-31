@@ -15,11 +15,15 @@ import androidx.documentfile.provider.DocumentFile
 import com.esper.android.data.export.ImportedBook
 import com.esper.android.data.local.ActivityLogStore
 import com.esper.android.data.local.EsperDatabase
+import com.esper.android.data.local.PageTagStore
 import com.esper.android.data.model.BookVolume
 import com.esper.android.data.model.CanvasEntity
 import com.esper.android.data.model.NotebookEntity
 import com.esper.android.data.model.PageEntity
+import com.esper.android.data.model.PageTag
+import com.esper.android.data.model.PageTagHelper
 import com.esper.android.data.model.QuestionEntity
+import com.esper.android.data.model.RootSearchEntry
 import com.esper.android.data.model.VolumeHelper
 import com.esper.android.data.model.WorkspaceEntity
 import com.google.gson.Gson
@@ -146,7 +150,8 @@ class VaultManager(
     private val context: Context,
     private val db: EsperDatabase,
     private val gson: Gson = Gson(),
-    private val activityLogs: ActivityLogStore? = null
+    private val activityLogs: ActivityLogStore? = null,
+    private val pageTags: PageTagStore? = null
 ) {
     private val prefs = context.getSharedPreferences("kepler_workspace_prefs", Context.MODE_PRIVATE)
     private val mutex = Mutex()
@@ -186,7 +191,8 @@ class VaultManager(
                 logStore = activityLogs,
                 rootName = rootName,
                 activeWorkspaceId = activeWsId,
-                destFile = destFile
+                destFile = destFile,
+                pageTagStore = pageTags
             )
         }
     }
@@ -197,7 +203,8 @@ class VaultManager(
                 val result = com.esper.android.data.local.KeplerSQLiteBridge.importFromSQLiteFile(
                     srcFile = srcFile,
                     esperDb = db,
-                    logStore = activityLogs
+                    logStore = activityLogs,
+                    pageTagStore = pageTags
                 )
                 if (result.activeWorkspaceId.isNotBlank()) {
                     prefs.edit().putString(KEY_ACTIVE_WORKSPACE_ID, result.activeWorkspaceId).apply()
@@ -777,6 +784,186 @@ class VaultManager(
         }
     }
 
+    /**
+     * Returns all chapters and subpages across every workspace under the root,
+     * enriched with volume titles and attached [PageTag]s for Quick Switch.
+     */
+    suspend fun listRootSearchEntries(): List<RootSearchEntry> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val allStoredTags = pageTags?.tags?.value.orEmpty()
+            val wsList = db.dao().getAllWorkspaces()
+            val wsById = wsList.associateBy { it.id }
+
+            fun tagsFor(bookId: String, itemId: String, shortId: String): List<PageTag> =
+                allStoredTags.filter { t ->
+                    t.bookId == bookId && (
+                        t.itemId == itemId ||
+                            t.itemId == shortId ||
+                            PageTagHelper.shortIdForPage(t.itemId) == shortId
+                        )
+                }
+
+            val results = mutableListOf<RootSearchEntry>()
+            val seenBookIds = HashSet<String>()
+
+            // 1. Pull every book already indexed in Room (fast & works even with SQLite-only imports).
+            for (ws in wsList) {
+                val books = db.dao().getNotebooksByWorkspace(ws.id)
+                for (nb in books) {
+                    seenBookIds.add(nb.id)
+                    val volumes = VolumeHelper.parseVolumesFromJson(nb.volumesJson)
+                    val volTitleByNum = volumes.associate { it.number to it.title }
+                    val pages = db.dao().getPagesForNotebook(nb.id)
+                    val topLevel = pages.filter { it.parentId == null }
+                        .sortedWith(compareBy({ it.position }, { it.id }))
+                    val subpages = pages.filter { it.parentId != null }
+
+                    topLevel.forEachIndexed { idx, ch ->
+                        val shortId = PageTagHelper.shortIdForPage(ch.id)
+                        val volNum = ch.volume.coerceAtLeast(1)
+                        val volTitle = volTitleByNum[volNum] ?: VolumeHelper.defaultTitle(volNum)
+                        results.add(
+                            RootSearchEntry(
+                                id = ch.id,
+                                shortId = shortId,
+                                itemKind = "chapter",
+                                title = ch.title,
+                                fileName = ch.id,
+                                chapterIndex = idx,
+                                workspaceName = ws.name,
+                                workspaceId = ws.id,
+                                bookId = nb.id,
+                                bookTitle = nb.title,
+                                volumeNumber = volNum,
+                                volumeTitle = volTitle,
+                                tags = tagsFor(nb.id, ch.id, shortId)
+                            )
+                        )
+                    }
+
+                    for (sp in subpages) {
+                        results.add(
+                            RootSearchEntry(
+                                id = sp.id,
+                                shortId = sp.id,
+                                itemKind = "subpage",
+                                title = sp.title,
+                                fileName = "${sp.id}.md",
+                                chapterIndex = -1,
+                                workspaceName = ws.name,
+                                workspaceId = ws.id,
+                                bookId = nb.id,
+                                bookTitle = nb.title,
+                                volumeNumber = 0,
+                                volumeTitle = "",
+                                tags = tagsFor(nb.id, sp.id, sp.id)
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 2. Also scan disk folders for workspaces not yet indexed in Room.
+            val rootUriStr = getRootUriString()
+            val root = rootNodeLocked()
+            if (rootUriStr != null && root != null) {
+                val chapterRegex = Regex("""^(\d+)_([a-zA-Z0-9\-]+)_(.+)\.md$""")
+                val wsChildren = listChildren(root)
+                    .filter { it.isDirectory && !it.name.startsWith(".") }
+                for (wsNode in wsChildren) {
+                    val wsUri = workspaceUriForChild(rootUriStr, wsNode)
+                    val wsKey = treeKey(wsUri)
+                    val wsEntity = wsList.firstOrNull { wsKey != null && treeKey(it.treeUriString) == wsKey }
+                        ?: wsById.values.firstOrNull { it.name.equals(wsNode.name, ignoreCase = true) }
+                        ?: continue
+                    val bookNodes = listChildren(wsNode)
+                        .filter { it.isDirectory && !it.name.startsWith(".") }
+                    for (bookNode in bookNodes) {
+                        val metaMap: Map<String, Any?> = findChild(bookNode, BOOK_META_FILE)?.let { node ->
+                            readText(node)?.let { raw -> readMetaMap(raw) }
+                        } ?: emptyMap()
+                        val bookId = (metaMap["id"] as? String)?.takeIf { it.isNotBlank() }
+                            ?: derivedBookId(bookNode.name)
+                        if (bookId in seenBookIds) continue
+                        seenBookIds.add(bookId)
+
+                        val bookTitle = (metaMap["title"] as? String)?.takeIf { it.isNotBlank() } ?: bookNode.name
+                        val chapterVolumes = VolumeHelper.parseChapterVolumesFromAny(metaMap["chapterVolumes"])
+                        val volumes = VolumeHelper.normalizeVolumes(
+                            VolumeHelper.parseVolumesFromAny(metaMap["volumes"]),
+                            chapterVolumes
+                        )
+                        val volTitleByNum = volumes.associate { it.number to it.title }
+                        val defaultVol = volumes.first().number
+
+                        val chaptersDir = findChild(bookNode, CHAPTERS_DIR) ?: bookNode
+                        val chFiles = listChildren(chaptersDir)
+                            .filter { !it.isDirectory && it.name.endsWith(".md", ignoreCase = true) && !it.name.equals(BOOK_META_FILE, ignoreCase = true) }
+                            .sortedWith { a, b -> naturalCompare(a.name, b.name) }
+
+                        chFiles.forEachIndexed { idx, node ->
+                            val match = chapterRegex.matchEntire(node.name)
+                            val chId = match?.groupValues?.get(2) ?: pageId(bookId, node.name)
+                            val shortId = PageTagHelper.shortIdForPage(chId, node.name)
+                            val volNum = (chapterVolumes[chId] ?: chapterVolumes[shortId] ?: defaultVol).coerceAtLeast(1)
+                            val volTitle = volTitleByNum[volNum] ?: VolumeHelper.defaultTitle(volNum)
+                            val title = node.name.removeSuffix(".md")
+                                .replace(Regex("""^\d+_[a-zA-Z0-9\-]+_"""), "")
+                                .replace(Regex("""^[0-9._\-\s]+"""), "")
+                                .replace('_', ' ')
+                                .ifBlank { "Chapter ${idx + 1}" }
+                            results.add(
+                                RootSearchEntry(
+                                    id = chId,
+                                    shortId = shortId,
+                                    itemKind = "chapter",
+                                    title = title,
+                                    fileName = node.name,
+                                    chapterIndex = idx,
+                                    workspaceName = wsEntity.name,
+                                    workspaceId = wsEntity.id,
+                                    bookId = bookId,
+                                    bookTitle = bookTitle,
+                                    volumeNumber = volNum,
+                                    volumeTitle = volTitle,
+                                    tags = tagsFor(bookId, chId, shortId)
+                                )
+                            )
+                        }
+
+                        val subpagesDir = findChild(bookNode, SUBPAGES_DIR)
+                        if (subpagesDir != null) {
+                            listChildren(subpagesDir)
+                                .filter { !it.isDirectory && it.name.endsWith(".md", ignoreCase = true) }
+                                .forEach { spNode ->
+                                    val spId = spNode.name.removeSuffix(".md").removeSuffix(".MD")
+                                    results.add(
+                                        RootSearchEntry(
+                                            id = spId,
+                                            shortId = spId,
+                                            itemKind = "subpage",
+                                            title = spId,
+                                            fileName = spNode.name,
+                                            chapterIndex = -1,
+                                            workspaceName = wsEntity.name,
+                                            workspaceId = wsEntity.id,
+                                            bookId = bookId,
+                                            bookTitle = bookTitle,
+                                            volumeNumber = 0,
+                                            volumeTitle = "",
+                                            tags = tagsFor(bookId, spId, spId)
+                                        )
+                                    )
+                                }
+                        }
+                    }
+                }
+            }
+
+            results
+        }
+    }
+
     // ---------------------------------------------------------- node helpers
 
     private fun listChildren(parent: Node): List<Node> {
@@ -1344,6 +1531,7 @@ class VaultManager(
             val subTarget = subpagesDir?.let { findChild(it, "$pageId.md") }
             if (subTarget != null) {
                 deleteNode(subTarget)
+                pageTags?.deleteTagsForItem(notebookId, pageId)
                 touchBookMeta(book)
                 activityLogs?.log("DELETE", "$prefix/$existingTitle")
                 return@withLock
@@ -1357,6 +1545,7 @@ class VaultManager(
 
             if (target != null) {
                 deleteNode(target)
+                pageTags?.deleteTagsForItem(notebookId, pageId)
                 val metaNode = findChild(book, BOOK_META_FILE)
                 val meta = metaNode?.let { readText(it) }?.let { readMetaMap(it) }
                 if (meta != null) {
@@ -1748,6 +1937,7 @@ class VaultManager(
         mutex.withLock {
             val logTarget = bookPathPrefix(notebookId)
             findBook(notebookId)?.let { deleteNode(it) }
+            pageTags?.deleteTagsForBook(notebookId)
             db.dao().deleteNotebookCascade(notebookId)
             activityLogs?.log("DELETE", logTarget)
         }

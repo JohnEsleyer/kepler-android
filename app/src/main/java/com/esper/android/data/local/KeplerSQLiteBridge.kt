@@ -10,6 +10,7 @@ import com.esper.android.data.model.BookVolume
 import com.esper.android.data.model.CanvasEntity
 import com.esper.android.data.model.NotebookEntity
 import com.esper.android.data.model.PageEntity
+import com.esper.android.data.model.PageTag
 import com.esper.android.data.model.QuestionEntity
 import com.esper.android.data.model.VolumeHelper
 import com.esper.android.data.model.WorkspaceEntity
@@ -148,7 +149,21 @@ object KeplerSQLiteBridge {
             target_path TEXT NOT NULL,
             created_at  INTEGER NOT NULL
         )
-        """.trimIndent()
+        """.trimIndent(),
+        """
+        CREATE TABLE IF NOT EXISTS page_tags (
+            id             TEXT PRIMARY KEY,
+            book_id        TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+            item_id        TEXT NOT NULL,
+            item_kind      TEXT NOT NULL DEFAULT 'chapter',
+            emoji          TEXT NOT NULL DEFAULT '',
+            color          TEXT NOT NULL DEFAULT 'indigo',
+            keywords_json  TEXT NOT NULL DEFAULT '[]',
+            sentences_json TEXT NOT NULL DEFAULT '[]',
+            updated_at     INTEGER NOT NULL DEFAULT 0
+        )
+        """.trimIndent(),
+        "CREATE INDEX IF NOT EXISTS idx_page_tags_book_item ON page_tags(book_id, item_id)"
     )
 
     private val gson = Gson()
@@ -264,7 +279,8 @@ object KeplerSQLiteBridge {
         logStore: ActivityLogStore?,
         rootName: String,
         activeWorkspaceId: String,
-        destFile: File
+        destFile: File,
+        pageTagStore: PageTagStore? = null
     ): Int {
         destFile.parentFile?.mkdirs()
         if (destFile.exists()) destFile.delete()
@@ -427,6 +443,22 @@ object KeplerSQLiteBridge {
                     outDb.insert("activity_logs", null, lCv)
                 }
 
+                val exportedTags = pageTagStore?.tags?.value.orEmpty()
+                for (t in exportedTags) {
+                    val tCv = ContentValues().apply {
+                        put("id", t.id)
+                        put("book_id", t.bookId)
+                        put("item_id", t.itemId)
+                        put("item_kind", t.itemKind)
+                        put("emoji", t.emoji)
+                        put("color", t.color)
+                        put("keywords_json", gson.toJson(t.keywords))
+                        put("sentences_json", gson.toJson(t.sentences))
+                        put("updated_at", t.updatedAt)
+                    }
+                    outDb.insertWithOnConflict("page_tags", null, tCv, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+
                 outDb.setTransactionSuccessful()
             } finally {
                 outDb.endTransaction()
@@ -440,7 +472,8 @@ object KeplerSQLiteBridge {
     suspend fun importFromSQLiteFile(
         srcFile: File,
         esperDb: EsperDatabase,
-        logStore: ActivityLogStore?
+        logStore: ActivityLogStore?,
+        pageTagStore: PageTagStore? = null
     ): ImportResult {
         validateSQLiteFile(srcFile)
 
@@ -619,6 +652,40 @@ object KeplerSQLiteBridge {
                 }
             }
 
+            val importedTags = mutableListOf<PageTag>()
+            val hasPageTagsTable = inDb.rawQuery(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'page_tags'",
+                null
+            ).use { it.moveToFirst() }
+            if (hasPageTagsTable) {
+                inDb.rawQuery(
+                    "SELECT id, book_id, item_id, item_kind, emoji, color, keywords_json, sentences_json, updated_at FROM page_tags ORDER BY updated_at ASC",
+                    null
+                ).use { c ->
+                    while (c.moveToNext()) {
+                        val kwList = try {
+                            gson.fromJson(c.getString(6).orEmpty(), Array<String>::class.java)?.toList().orEmpty()
+                        } catch (_: Exception) { emptyList() }
+                        val sentList = try {
+                            gson.fromJson(c.getString(7).orEmpty(), Array<String>::class.java)?.toList().orEmpty()
+                        } catch (_: Exception) { emptyList() }
+                        importedTags.add(
+                            PageTag(
+                                id = c.getString(0).orEmpty(),
+                                bookId = c.getString(1).orEmpty(),
+                                itemId = c.getString(2).orEmpty(),
+                                itemKind = c.getString(3).orEmpty().ifBlank { "chapter" },
+                                emoji = c.getString(4).orEmpty(),
+                                color = c.getString(5).orEmpty().ifBlank { "indigo" },
+                                keywords = kwList,
+                                sentences = sentList,
+                                updatedAt = c.getLong(8)
+                            )
+                        )
+                    }
+                }
+            }
+
             esperDb.withTransaction {
                 val sqlDb = esperDb.openHelper.writableDatabase
                 sqlDb.execSQL("DELETE FROM questions")
@@ -644,6 +711,10 @@ object KeplerSQLiteBridge {
                         logStore.log("DELETE", line.removePrefix("- DELETE - "))
                     }
                 }
+            }
+
+            if (pageTagStore != null) {
+                pageTagStore.replaceAll(importedTags)
             }
 
             return ImportResult(

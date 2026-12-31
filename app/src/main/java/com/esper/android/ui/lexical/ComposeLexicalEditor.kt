@@ -267,7 +267,8 @@ fun ComposeLexicalEditor(
     onCreateSubpage: ((title: String) -> String?)? = null,
     modifier: Modifier = Modifier,
     readOnly: Boolean = LocalReadOnlyMode.current,
-    tapToEditAnywhere: Boolean = false
+    tapToEditAnywhere: Boolean = false,
+    nodeId: String? = null
 ) {
     val coroutineScope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -652,7 +653,8 @@ fun ComposeLexicalEditor(
             onUndo = { undo() },
             onRedo = { redo() },
             showMathPalette = showMathPalette,
-            onToggleMathPalette = { showMathPalette = !showMathPalette }
+            onToggleMathPalette = { showMathPalette = !showMathPalette },
+            nodeId = nodeId
         )
 
         HorizontalDivider(color = BorderSlate.copy(alpha = 0.5f), thickness = 1.dp)
@@ -1906,7 +1908,8 @@ fun LexicalToolbar(
     saveConfirmation: String? = null,
     onSave: (() -> Unit)? = null,
     showMathPalette: Boolean = false,
-    onToggleMathPalette: (() -> Unit)? = null
+    onToggleMathPalette: (() -> Unit)? = null,
+    nodeId: String? = null
 ) {
     val context = LocalContext.current
     Row(
@@ -1967,6 +1970,32 @@ fun LexicalToolbar(
                             Text("Save", color = if (hasUnsavedChanges) Color.White else IndigoGlow, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
                     }
+                }
+            }
+        }
+
+        if (!nodeId.isNullOrBlank()) {
+            Surface(
+                onClick = {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("Kepler ID", "@$nodeId"))
+                    Toast.makeText(context, "Copied @$nodeId", Toast.LENGTH_SHORT).show()
+                },
+                shape = RoundedCornerShape(6.dp),
+                color = SurfaceSlate,
+                border = BorderStroke(1.dp, BorderSlate),
+                modifier = Modifier.height(26.dp)
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "@$nodeId",
+                        color = TextMuted,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
                 }
             }
         }

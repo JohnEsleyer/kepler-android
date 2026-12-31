@@ -1,6 +1,9 @@
 package com.esper.android.ui.workspace
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -33,12 +36,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.esper.android.data.model.BookVolume
 import com.esper.android.data.model.CanvasEntity
 import com.esper.android.data.model.PageEntity
+import com.esper.android.data.model.PageTag
+import com.esper.android.data.model.PageTagHelper
 import com.esper.android.data.model.QuestionEntity
 import com.esper.android.data.model.VolumeHelper
 import com.esper.android.ui.canvas.DrawingCanvasView
@@ -60,9 +68,19 @@ enum class ViewportMode {
     EDITOR_FULL
 }
 
+data class WorkspaceNavRequest(
+    val id: Long,
+    val bookId: String,
+    val chapterIndex: Int? = null,
+    val subpageId: String? = null
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun WorkspaceScreen(
+    notebookId: String = "",
+    rootName: String = "",
+    workspaceName: String = "",
     notebookTitle: String,
     pages: List<PageEntity>,
     canvases: List<CanvasEntity>,
@@ -92,7 +110,12 @@ fun WorkspaceScreen(
     onCreateSubpage: ((title: String) -> String?)? = null,
     onSyncWithRemote: suspend () -> Unit = {},
     chapterDefaultViews: Map<String, String> = emptyMap(),
-    onSaveChapterDefaultView: (pageId: String, view: String) -> Unit = { _, _ -> }
+    onSaveChapterDefaultView: (pageId: String, view: String) -> Unit = { _, _ -> },
+    allPageTags: List<PageTag> = emptyList(),
+    onSaveItemTag: (PageTag) -> Unit = {},
+    onDeleteItemTag: (String) -> Unit = {},
+    navigateRequest: WorkspaceNavRequest? = null,
+    onNavigateRequestHandled: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
@@ -102,6 +125,8 @@ fun WorkspaceScreen(
     var isDraggingSplitter by remember { mutableStateOf(false) }
 
     var isChaptersDrawerOpen by remember { mutableStateOf(false) }
+    var isPathExpanded by remember { mutableStateOf(false) }
+    var isTagsScreenOpen by remember { mutableStateOf(false) }
 
     var isCommentsSheetOpen by remember { mutableStateOf(false) }
     var isQuestionsSheetOpen by remember { mutableStateOf(false) }
@@ -166,6 +191,69 @@ fun WorkspaceScreen(
         subpagesMap[currentSubpageId] ?: pages.find { it.id == currentSubpageId }
     } else {
         activeChapter
+    }
+
+    val resolvedBookId = notebookId.ifBlank { activePage?.notebookId.orEmpty() }
+    val activeItemKind = if (currentSubpageId != null) "subpage" else "chapter"
+    val activeItemId = activePage?.id.orEmpty()
+    val activeItemShortId = remember(activeItemId, activeItemKind) {
+        if (activeItemId.isBlank()) ""
+        else if (activeItemKind == "subpage") activeItemId
+        else PageTagHelper.shortIdForPage(activeItemId)
+    }
+    val activeItemTags = remember(allPageTags, resolvedBookId, activeItemId, activeItemShortId) {
+        if (resolvedBookId.isBlank() || activeItemId.isBlank()) emptyList()
+        else allPageTags.filter { tag ->
+            tag.bookId == resolvedBookId && (
+                tag.itemId == activeItemId ||
+                    tag.itemId == activeItemShortId ||
+                    PageTagHelper.shortIdForPage(tag.itemId) == activeItemShortId
+                )
+        }
+    }
+
+    val fullBreadcrumbParts = remember(
+        rootName, workspaceName, notebookTitle, normalizedVolumes, activeVolumeMeta,
+        activeVolumeDisplayNum, activeChapter, activePageIndex, subpageStack, subpagesMap
+    ) {
+        buildList {
+            add("Root" to rootName.ifBlank { "Root" })
+            if (workspaceName.isNotBlank()) add("Workspace" to workspaceName)
+            add("Book" to notebookTitle)
+            if (normalizedVolumes.size > 1 && activeChapter != null) {
+                add("Volume" to activeVolumeMeta.title)
+            }
+            if (activeChapter != null) {
+                val chLabel = if (normalizedVolumes.size > 1) {
+                    "$activeVolumeDisplayNum. ${activeChapter.title}"
+                } else {
+                    "${activePageIndex + 1}. ${activeChapter.title}"
+                }
+                add("Chapter" to chLabel)
+            }
+            for (spId in subpageStack) {
+                add("Page" to (subpagesMap[spId]?.title ?: spId))
+            }
+        }
+    }
+    val fullBreadcrumbText = remember(fullBreadcrumbParts) {
+        fullBreadcrumbParts.joinToString(" / ") { it.second }
+    }
+
+    LaunchedEffect(navigateRequest?.id) {
+        val req = navigateRequest ?: return@LaunchedEffect
+        if (req.bookId.isNotBlank() && resolvedBookId.isNotBlank() && req.bookId != resolvedBookId) {
+            return@LaunchedEffect
+        }
+        if (req.subpageId != null) {
+            subpageStack = listOf(req.subpageId)
+            isTagsScreenOpen = false
+        } else if (req.chapterIndex != null && req.chapterIndex >= 0) {
+            subpageStack = emptyList()
+            isTagsScreenOpen = false
+            onSelectPage(req.chapterIndex)
+        }
+        onNavigateRequestHandled()
     }
 
     // Unsaved-draft protection: every exit vector (system back, top bar back,
@@ -249,6 +337,8 @@ fun WorkspaceScreen(
     BackHandler {
         if (unsavedGuard.isDialogVisible) {
             unsavedGuard.cancel()
+        } else if (isTagsScreenOpen) {
+            isTagsScreenOpen = false
         } else if (subpageStack.isNotEmpty()) {
             subpageStack = subpageStack.dropLast(1)
         } else if (isChaptersDrawerOpen) {
@@ -271,35 +361,50 @@ fun WorkspaceScreen(
                     }
                     TopAppBar(
                         title = {
-                            Column {
-                                if (subpageStack.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { isPathExpanded = !isPathExpanded }
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = activePage?.title ?: "Subpage",
-                                        style = MaterialTheme.typography.titleSmall,
+                                        text = listOfNotNull(
+                                            rootName.ifBlank { "Root" },
+                                            workspaceName.takeIf { it.isNotBlank() },
+                                            notebookTitle
+                                        ).joinToString(" / "),
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = TextMuted,
                                         maxLines = 1,
-                                        color = TextPrimary
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = "$notebookTitle \u203A ${activeChapter?.title ?: "Chapter"}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = Color(0xFF60A5FA),
-                                        maxLines = 1
-                                    )
-                                } else {
-                                    Text(notebookTitle, style = MaterialTheme.typography.titleSmall, maxLines = 1, color = TextPrimary)
-                                    activePage?.let { page ->
-                                        Text(
-                                            text = if (normalizedVolumes.size > 1) {
-                                                "${activeVolumeMeta.title} \u00B7 $activeVolumeDisplayNum. ${page.title}"
+                                    val subtitleText = if (subpageStack.isNotEmpty()) {
+                                        activePage?.title ?: "Subpage"
+                                    } else {
+                                        activePage?.let { page ->
+                                            if (normalizedVolumes.size > 1) {
+                                                "${activeVolumeMeta.title} · $activeVolumeDisplayNum. ${page.title}"
                                             } else {
                                                 "${activePageIndex + 1}. ${page.title}"
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = IndigoGlow,
-                                            maxLines = 1
-                                        )
+                                            }
+                                        } ?: notebookTitle
                                     }
+                                    Text(
+                                        text = subtitleText,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (subpageStack.isNotEmpty()) Color(0xFF60A5FA) else IndigoGlow,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
+                                Icon(
+                                    imageVector = if (isPathExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "Expand location path",
+                                    tint = if (isPathExpanded) IndigoGlow else TextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         },
                         navigationIcon = {
@@ -354,6 +459,87 @@ fun WorkspaceScreen(
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = CosmicSlate)
                     )
+                    AnimatedVisibility(visible = isPathExpanded) {
+                        Surface(
+                            color = Color(0xFF050811),
+                            border = BorderStroke(1.dp, BorderSlate.copy(alpha = 0.7f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    fullBreadcrumbParts.forEachIndexed { idx, (kind, label) ->
+                                        val isLast = idx == fullBreadcrumbParts.lastIndex
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (isLast) IndigoAccent.copy(alpha = 0.2f) else CosmicSlate,
+                                            border = BorderStroke(1.dp, if (isLast) IndigoGlow.copy(alpha = 0.5f) else BorderSlate)
+                                        ) {
+                                            Text(
+                                                text = "$kind: $label",
+                                                color = if (isLast) TextPrimary else TextSecondary,
+                                                fontSize = 10.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (activeItemShortId.isNotBlank()) {
+                                        Surface(
+                                            onClick = {
+                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                clipboard.setPrimaryClip(ClipData.newPlainText("Kepler ID", "@$activeItemShortId"))
+                                                Toast.makeText(context, "Copied @$activeItemShortId", Toast.LENGTH_SHORT).show()
+                                            },
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = SurfaceSlate,
+                                            border = BorderStroke(1.dp, BorderSlate)
+                                        ) {
+                                            Text(
+                                                text = "@$activeItemShortId",
+                                                color = IndigoGlow,
+                                                fontSize = 10.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            clipboard.setPrimaryClip(ClipData.newPlainText("Kepler Path", fullBreadcrumbText))
+                                            Toast.makeText(context, "Path copied", Toast.LENGTH_SHORT).show()
+                                        },
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = SurfaceSlate,
+                                        border = BorderStroke(1.dp, BorderSlate)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                        ) {
+                                            Icon(Icons.Default.ContentCopy, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(11.dp))
+                                            Text("Copy Path", color = TextSecondary, fontSize = 10.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             },
             bottomBar = {
@@ -373,7 +559,7 @@ fun WorkspaceScreen(
                             ) {
                                 // LEFT — Chapters sidebar
                                 NavigationBarItem(
-                                    selected = false,
+                                    selected = isChaptersDrawerOpen,
                                     onClick = { isChaptersDrawerOpen = true },
                                     icon = {
                                         Icon(
@@ -392,6 +578,45 @@ fun WorkspaceScreen(
                                     },
                                     colors = NavigationBarItemDefaults.colors(
                                         indicatorColor = IndigoAccent.copy(alpha = 0.15f)
+                                    )
+                                )
+                                // CENTER — Tags screen
+                                NavigationBarItem(
+                                    selected = isTagsScreenOpen,
+                                    enabled = activeItemId.isNotBlank(),
+                                    onClick = { isTagsScreenOpen = !isTagsScreenOpen },
+                                    icon = {
+                                        BadgedBox(
+                                            badge = {
+                                                if (activeItemTags.isNotEmpty()) {
+                                                    Badge(containerColor = IndigoAccent) {
+                                                        Text(
+                                                            "${activeItemTags.size}",
+                                                            color = Color.White,
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.Bold
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        ) {
+                                            Icon(
+                                                Icons.Default.Label,
+                                                contentDescription = "Tags",
+                                                tint = if (isTagsScreenOpen) IndigoGlow else EmeraldSync,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            "Tags",
+                                            color = if (isTagsScreenOpen) IndigoGlow else EmeraldSync,
+                                            fontSize = 10.sp
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        indicatorColor = IndigoAccent.copy(alpha = 0.2f)
                                     )
                                 )
                                 // RIGHT — Tabs
@@ -432,7 +657,21 @@ fun WorkspaceScreen(
                 val totalHeight = maxHeight
                 val density = LocalDensity.current
 
-                if (!hasAttachment) {
+                if (isTagsScreenOpen && activePage != null) {
+                    TagsScreen(
+                        bookId = resolvedBookId,
+                        itemId = activeItemId,
+                        shortId = activeItemShortId,
+                        itemKind = activeItemKind,
+                        itemTitle = activePage.title,
+                        breadcrumbPath = fullBreadcrumbText,
+                        tags = activeItemTags,
+                        onSaveTag = onSaveItemTag,
+                        onDeleteTag = onDeleteItemTag,
+                        onBack = { isTagsScreenOpen = false },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (!hasAttachment) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -488,6 +727,7 @@ fun WorkspaceScreen(
                                             },
                                             onCreateSubpage = onCreateSubpage,
                                             readOnly = isReadOnly,
+                                            nodeId = activeItemShortId,
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
@@ -692,7 +932,8 @@ fun WorkspaceScreen(
                                                 }
                                             },
                                             onCreateSubpage = onCreateSubpage,
-                                            readOnly = isReadOnly
+                                            readOnly = isReadOnly,
+                                            nodeId = activeItemShortId
                                         )
                                         }
                                     }
@@ -809,6 +1050,7 @@ fun WorkspaceScreen(
                     onSelectPage = { idx ->
                         guardNavigation {
                             subpageStack = emptyList()
+                            isTagsScreenOpen = false
                             isChaptersDrawerOpen = false
                             onSelectPage(idx)
                         }

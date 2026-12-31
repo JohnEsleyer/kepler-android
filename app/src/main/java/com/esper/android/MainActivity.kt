@@ -20,6 +20,7 @@ import androidx.room.Room
 import com.esper.android.data.export.ZipImporter
 import com.esper.android.data.local.ActivityLogStore
 import com.esper.android.data.local.EsperDatabase
+import com.esper.android.data.local.PageTagStore
 import com.esper.android.data.model.*
 import com.esper.android.data.sync.LocalSyncManager
 import com.esper.android.data.sync.SyncProgress
@@ -40,6 +41,7 @@ import com.esper.android.ui.workspace.QuestionEditorScreen
 import com.esper.android.ui.workspace.RecentPageItem
 import com.esper.android.ui.workspace.TabItemData
 import com.esper.android.ui.workspace.TabsBottomSheet
+import com.esper.android.ui.workspace.WorkspaceNavRequest
 import com.esper.android.ui.workspace.WorkspaceScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -84,8 +86,17 @@ class MainActivity : ComponentActivity() {
         ActivityLogStore(applicationContext)
     }
 
+    private val pageTagStore by lazy {
+        PageTagStore(applicationContext)
+    }
+
     private val vaultManager by lazy {
-        VaultManager(applicationContext, db, activityLogs = activityLogStore)
+        VaultManager(
+            applicationContext,
+            db,
+            activityLogs = activityLogStore,
+            pageTags = pageTagStore
+        )
     }
 
     private val stateReplacedCounter = MutableStateFlow(0L)
@@ -290,6 +301,8 @@ class MainActivity : ComponentActivity() {
                 val initialTabState = remember { loadPersistedTabs() }
                 val rescanMutex = remember { Mutex() }
                 val activityLogs by activityLogStore.logs.collectAsState()
+                val allPageTags by pageTagStore.tags.collectAsState()
+                var workspaceNavRequest by remember { mutableStateOf<WorkspaceNavRequest?>(null) }
 
                 var screenStack by remember {
                     mutableStateOf(listOf(ActiveScreen.BOOKSHELF))
@@ -1009,11 +1022,24 @@ class MainActivity : ComponentActivity() {
                                         VolumeHelper.parseVolumesFromJson(book.notebook.volumesJson)
                                     }
                                     WorkspaceScreen(
+                                        notebookId = book.notebook.id,
+                                        rootName = rootName.ifBlank { "Root" },
+                                        workspaceName = workspaces.find { it.id == book.notebook.workspaceId }?.name
+                                            ?: activeWorkspace?.name.orEmpty(),
                                         notebookTitle = book.notebook.title,
                                         pages = book.pages,
                                         canvases = book.canvases,
                                         questions = book.questions,
                                         activePageIndex = activePageIndex,
+                                        allPageTags = allPageTags,
+                                        onSaveItemTag = { tag ->
+                                            pageTagStore.saveTag(tag)
+                                        },
+                                        onDeleteItemTag = { tagId ->
+                                            pageTagStore.deleteTag(tagId)
+                                        },
+                                        navigateRequest = workspaceNavRequest,
+                                        onNavigateRequestHandled = { workspaceNavRequest = null },
                                         onOpenTabsScreen = { isTabsSheetOpen = true },
                                         onOpenConfigureBook = {
                                             configuringNotebook = book.notebook
@@ -1324,6 +1350,7 @@ onCreateSubpage = { subTitle ->
                     workspaces = workspaces,
                     activeWorkspaceId = activeWorkspace?.id.orEmpty(),
                     onLoadNotebooks = { vaultManager.listRootNotebooks() },
+                    onLoadSearchEntries = { vaultManager.listRootSearchEntries() },
                     onSelectWorkspace = { wsId ->
                         coroutineScope.launch {
                             vaultManager.setActiveWorkspace(wsId)
@@ -1346,6 +1373,68 @@ onCreateSubpage = { subTitle ->
                                 }
                             }
                             openBookDirect(entry.id)
+                        }
+                    },
+                    onSelectSearchEntry = { entry ->
+                        coroutineScope.launch {
+                            if (entry.workspaceId.isNotBlank() && entry.workspaceId != activeWorkspace?.id) {
+                                withContext(Dispatchers.IO) {
+                                    vaultManager.setActiveWorkspace(entry.workspaceId)
+                                }
+                                rescanCurrentWorkspace()
+                            } else {
+                                val exists = withContext(Dispatchers.IO) {
+                                    db.dao().getNotebookById(entry.bookId) != null
+                                }
+                                if (!exists) {
+                                    rescanCurrentWorkspace()
+                                }
+                            }
+
+                            val details = withContext(Dispatchers.IO) {
+                                db.dao().getNotebookDetails(entry.bookId)
+                            } ?: return@launch
+                            val topLevel = sortedTopLevelChapters(details.pages)
+                            val targetChIdx = if (entry.itemKind == "chapter") {
+                                val byId = topLevel.indexOfFirst { it.id == entry.id }
+                                val byShort = if (byId >= 0) byId else topLevel.indexOfFirst {
+                                    PageTagHelper.shortIdForPage(it.id) == entry.shortId
+                                }
+                                if (byShort >= 0) byShort
+                                else entry.chapterIndex.coerceIn(0, (topLevel.size - 1).coerceAtLeast(0))
+                            } else {
+                                defaultChapterIndex(details.pages)
+                            }
+                            val targetPage = topLevel.getOrNull(targetChIdx)
+                            val now = System.currentTimeMillis()
+                            withContext(Dispatchers.IO) { vaultManager.touchBookOpened(entry.bookId) }
+
+                            val existingTab = openTabItems.find { it.notebook.id == entry.bookId }
+                            val updatedTab = if (existingTab != null) {
+                                existingTab.copy(
+                                    notebook = details.notebook,
+                                    pageNumber = targetChIdx + 1,
+                                    pageId = targetPage?.id ?: existingTab.pageId,
+                                    lastOpenedAt = now
+                                )
+                            } else {
+                                TabItemData(
+                                    notebook = details.notebook,
+                                    pageNumber = targetChIdx + 1,
+                                    pageId = targetPage?.id,
+                                    lastOpenedAt = now
+                                )
+                            }
+                            openTabItems = listOf(updatedTab) + openTabItems.filterNot { it.notebook.id == entry.bookId }
+                            activeNotebookId = entry.bookId
+                            activePageIndex = targetChIdx
+                            workspaceNavRequest = WorkspaceNavRequest(
+                                id = now,
+                                bookId = entry.bookId,
+                                chapterIndex = if (entry.itemKind == "chapter") targetChIdx else null,
+                                subpageId = if (entry.itemKind == "subpage") entry.id else null
+                            )
+                            navigateTo(ActiveScreen.WORKSPACE)
                         }
                     },
                     onDismiss = { isEnvironmentSearchOpen = false }
