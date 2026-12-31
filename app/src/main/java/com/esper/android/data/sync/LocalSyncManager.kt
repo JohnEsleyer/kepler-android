@@ -1,6 +1,7 @@
 package com.esper.android.data.sync
 
 import android.content.Context
+import android.net.wifi.WifiManager
 import android.os.Build
 import com.esper.android.data.vault.VaultManager
 import com.google.gson.Gson
@@ -205,7 +206,16 @@ class LocalSyncManager(
     // ------------------------------------------------------------- discovery
 
     private fun runDiscoveryResponder() {
+        var multicastLock: WifiManager.MulticastLock? = null
         try {
+            // Wi-Fi firmware filters inbound broadcast/multicast discovery probes
+            // unless the app holds a multicast lock. Without this, desktop scans
+            // never reach this responder and the Android device is not listed.
+            val wifi = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            multicastLock = wifi?.createMulticastLock("kepler-discovery")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
             val socket = DatagramSocket(null).apply {
                 reuseAddress = true
                 broadcast = true
@@ -230,6 +240,10 @@ class LocalSyncManager(
                 } catch (_: Exception) {}
             }
         } catch (_: Exception) {
+        } finally {
+            try {
+                if (multicastLock?.isHeld == true) multicastLock.release()
+            } catch (_: Exception) {}
         }
     }
 
