@@ -218,34 +218,70 @@ class VaultManager(
         }
 
     suspend fun exportDatabaseToDownloads(): String = withContext(Dispatchers.IO) {
-        val fileName = "kepler-backup-${System.currentTimeMillis() / 1000}.db"
-        val tempFile = File(context.cacheDir, fileName)
+        val stamp = System.currentTimeMillis() / 1000
+        val fileName = "kepler-backup-$stamp.zip"
+        val tmpDb = File(context.cacheDir, "kepler-backup-$stamp.db")
+        val tmpZip = File(context.cacheDir, "kepler-backup-$stamp.zip")
         try {
-            exportSQLiteSnapshot(tempFile)
+            exportSQLiteSnapshot(tmpDb)
+            com.esper.android.data.local.KeplerSQLiteBridge.createBackupZip(tmpDb, tmpZip)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
-                    put(MediaStore.Downloads.MIME_TYPE, "application/x-sqlite3")
+                    put(MediaStore.Downloads.MIME_TYPE, "application/zip")
                     put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
                 }
                 val resolver = context.contentResolver
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: throw java.io.IOException("Failed to create Downloads entry")
                 resolver.openOutputStream(uri)?.use { out ->
-                    tempFile.inputStream().use { input -> input.copyTo(out) }
+                    tmpZip.inputStream().use { input -> input.copyTo(out) }
                 } ?: throw java.io.IOException("Failed to open output stream for backup")
                 "Downloads/$fileName"
             } else {
                 val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 downloadsDir.mkdirs()
                 val outFile = File(downloadsDir, fileName)
-                tempFile.copyTo(outFile, overwrite = true)
+                tmpZip.copyTo(outFile, overwrite = true)
                 outFile.absolutePath
             }
         } finally {
-            tempFile.delete()
+            tmpDb.delete()
+            tmpZip.delete()
         }
     }
+
+    suspend fun importBackupFile(srcFile: File): com.esper.android.data.local.KeplerSQLiteBridge.ImportResult =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val workDir = File(context.cacheDir, "kepler-import-${System.nanoTime()}").apply { mkdirs() }
+                try {
+                    val isZip = try {
+                        srcFile.length() >= 2 && srcFile.inputStream().use { input ->
+                            val b = ByteArray(2)
+                            input.read(b) == 2 && b[0] == 'P'.code.toByte() && b[1] == 'K'.code.toByte()
+                        }
+                    } catch (_: Exception) { false }
+                    val dbFile = if (isZip) {
+                        com.esper.android.data.local.KeplerSQLiteBridge.extractBackupZip(srcFile, workDir)
+                    } else {
+                        srcFile
+                    }
+                    val result = com.esper.android.data.local.KeplerSQLiteBridge.importFromSQLiteFile(
+                        srcFile = dbFile,
+                        esperDb = db,
+                        logStore = activityLogs,
+                        pageTagStore = pageTags
+                    )
+                    if (result.activeWorkspaceId.isNotBlank()) {
+                        prefs.edit().putString(KEY_ACTIVE_WORKSPACE_ID, result.activeWorkspaceId).apply()
+                    }
+                    result
+                } finally {
+                    workDir.deleteRecursively()
+                }
+            }
+        }
 
     companion object {
         const val KEY_ACTIVE_WORKSPACE_ID = "active_workspace_id"

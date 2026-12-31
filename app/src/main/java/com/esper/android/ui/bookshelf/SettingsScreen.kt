@@ -263,8 +263,8 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Default.Download,
                     iconTint = IndigoGlow,
-                    title = "Export database snapshot",
-                    subtitle = "Save a portable .db file to Downloads",
+                    title = "Download data backup",
+                    subtitle = "Save a .zip with all data and images to Downloads",
                     onClick = onExportDatabase
                 )
                 HorizontalDivider(
@@ -274,8 +274,8 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Default.Upload,
                     iconTint = EmeraldSync,
-                    title = "Import database",
-                    subtitle = "Load a .db file from Kepler Desktop",
+                    title = "Import data backup",
+                    subtitle = "Extract and restore a Kepler .zip backup",
                     onClick = { dbImportPicker.launch(arrayOf("*/*")) }
                 )
                 HorizontalDivider(

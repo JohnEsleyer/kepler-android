@@ -17,7 +17,11 @@ import com.esper.android.data.model.WorkspaceEntity
 import com.google.gson.Gson
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 /**
  * Interop layer between Android's Room [EsperDatabase] and the single-file
@@ -730,6 +734,157 @@ object KeplerSQLiteBridge {
             )
         } finally {
             inDb.close()
+        }
+    }
+
+    private fun coverExtForMime(mime: String): String = when {
+        mime.startsWith("image/png", true) -> ".png"
+        mime.startsWith("image/jpeg", true) || mime.startsWith("image/jpg", true) -> ".jpg"
+        mime.startsWith("image/webp", true) -> ".webp"
+        mime.startsWith("image/gif", true) -> ".gif"
+        mime.startsWith("image/svg", true) -> ".svg"
+        else -> ".bin"
+    }
+
+    private fun coverMimeForExt(ext: String): String = when (ext.lowercase()) {
+        ".png" -> "image/png"
+        ".jpg", ".jpeg" -> "image/jpeg"
+        ".webp" -> "image/webp"
+        ".gif" -> "image/gif"
+        ".svg" -> "image/svg+xml"
+        else -> ""
+    }
+
+    /**
+     * Builds a portable .zip backup containing the complete SQLite database,
+     * manifest.json, and every cover image as a standalone file under covers/.
+     */
+    fun createBackupZip(snapshotDb: File, destZip: File) {
+        destZip.parentFile?.mkdirs()
+        val covers = mutableListOf<Pair<String, ByteArray>>()
+        val inDb = SQLiteDatabase.openDatabase(snapshotDb.absolutePath, null, SQLiteDatabase.OPEN_READONLY)
+        try {
+            inDb.rawQuery(
+                "SELECT id, cover_blob, cover_mime FROM books WHERE cover_blob IS NOT NULL AND length(cover_blob) > 0 ORDER BY id",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0)
+                    val blob = if (!c.isNull(1)) c.getBlob(1) else null
+                    if (blob == null || blob.isEmpty()) continue
+                    val mime = (if (!c.isNull(2)) c.getString(2) else null)
+                        ?.takeIf { it.isNotBlank() } ?: sniffImageMime(blob)
+                    covers.add(("covers/$id${coverExtForMime(mime)}") to blob)
+                }
+            }
+        } finally {
+            inDb.close()
+        }
+
+        ZipOutputStream(FileOutputStream(destZip)).use { zos ->
+            val manifest = mapOf(
+                "format" to "kepler-backup",
+                "version" to 2,
+                "createdAt" to System.currentTimeMillis(),
+                "database" to "kepler.db",
+                "covers" to covers.map { it.first }
+            )
+            zos.putNextEntry(ZipEntry("manifest.json"))
+            zos.write(gson.toJson(manifest).toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+
+            zos.putNextEntry(ZipEntry("kepler.db"))
+            FileInputStream(snapshotDb).use { input -> input.copyTo(zos) }
+            zos.closeEntry()
+
+            for ((name, bytes) in covers) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(bytes)
+                zos.closeEntry()
+            }
+        }
+    }
+
+    /**
+     * Extracts a .zip backup archive into [destDir], applies any standalone
+     * cover images under covers/ to books missing cover_blob, and returns the
+     * extracted SQLite database file.
+     */
+    fun extractBackupZip(zipFile: File, destDir: File): File {
+        destDir.mkdirs()
+        val destRoot = destDir.canonicalFile
+        var dbFile: File? = null
+        var entryCount = 0
+        var totalBytes = 0L
+        ZipInputStream(FileInputStream(zipFile)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                val rawName = (entry.name ?: "").replace('\\', '/')
+                if (rawName.isNotBlank()) {
+                    val dest = File(destRoot, rawName)
+                    val canonical = dest.canonicalFile
+                    if (canonical.path != destRoot.path &&
+                        !canonical.path.startsWith(destRoot.path + File.separator)
+                    ) {
+                        throw IOException("Unsafe path in backup archive: $rawName")
+                    }
+                    if (entry.isDirectory || rawName.endsWith("/")) {
+                        canonical.mkdirs()
+                    } else {
+                        if (++entryCount > 5000) throw IOException("Backup archive has too many entries")
+                        canonical.parentFile?.mkdirs()
+                        FileOutputStream(canonical).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = zis.read(buf)
+                                if (n <= 0) break
+                                totalBytes += n
+                                if (totalBytes > 2L * 1024 * 1024 * 1024) {
+                                    throw IOException("Backup archive is too large")
+                                }
+                                out.write(buf, 0, n)
+                            }
+                        }
+                        if (dbFile == null && (canonical.name == "kepler.db" ||
+                                canonical.name.endsWith(".db", ignoreCase = true))
+                        ) {
+                            dbFile = canonical
+                        }
+                    }
+                }
+                zis.closeEntry()
+                entry = zis.nextEntry
+            }
+        }
+        val db = dbFile ?: throw IOException("Backup archive does not contain a Kepler database")
+        processBackupCovers(db, File(destRoot, "covers"))
+        return db
+    }
+
+    private fun processBackupCovers(dbFile: File, coversDir: File) {
+        if (!coversDir.exists() || !coversDir.isDirectory) return
+        val db = SQLiteDatabase.openDatabase(dbFile.absolutePath, null, SQLiteDatabase.OPEN_READWRITE)
+        try {
+            coversDir.listFiles()?.forEach { file ->
+                if (!file.isFile) return@forEach
+                val bookId = file.nameWithoutExtension
+                if (bookId.isBlank()) return@forEach
+                val bytes = try { file.readBytes() } catch (_: Exception) { null }
+                if (bytes == null || bytes.isEmpty()) return@forEach
+                val mime = coverMimeForExt(file.extension).ifBlank { sniffImageMime(bytes) }
+                val cv = ContentValues().apply {
+                    put("cover_blob", bytes)
+                    put("cover_mime", mime)
+                }
+                db.update(
+                    "books",
+                    cv,
+                    "id = ? AND (cover_blob IS NULL OR length(cover_blob) = 0)",
+                    arrayOf(bookId)
+                )
+            }
+        } finally {
+            db.close()
         }
     }
 

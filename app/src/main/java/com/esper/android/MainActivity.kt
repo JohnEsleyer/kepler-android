@@ -834,41 +834,13 @@ class MainActivity : ComponentActivity() {
                             onExportDatabase = {
                                 coroutineScope.launch {
                                     try {
-                                        val fileName = "kepler-${System.currentTimeMillis()}.db"
-                                        val tmpFile = java.io.File(cacheDir, fileName)
-                                        val chapters = withContext(Dispatchers.IO) {
-                                            vaultManager.exportSQLiteSnapshot(tmpFile)
-                                        }
                                         val savedName = withContext(Dispatchers.IO) {
-                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                                val values = android.content.ContentValues().apply {
-                                                    put(android.provider.MediaStore.Downloads.DISPLAY_NAME, fileName)
-                                                    put(android.provider.MediaStore.Downloads.MIME_TYPE, "application/x-sqlite3")
-                                                }
-                                                val outUri = contentResolver.insert(
-                                                    android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                                                    values
-                                                ) ?: throw java.io.IOException("Unable to create file in Downloads")
-                                                contentResolver.openOutputStream(outUri)?.use { out ->
-                                                    tmpFile.inputStream().use { it.copyTo(out) }
-                                                } ?: throw java.io.IOException("Unable to write file to Downloads")
-                                                tmpFile.delete()
-                                                fileName
-                                            } else {
-                                                val downloads = android.os.Environment.getExternalStoragePublicDirectory(
-                                                    android.os.Environment.DIRECTORY_DOWNLOADS
-                                                )
-                                                downloads.mkdirs()
-                                                val dest = java.io.File(downloads, fileName)
-                                                tmpFile.copyTo(dest, overwrite = true)
-                                                tmpFile.delete()
-                                                dest.name
-                                            }
+                                            vaultManager.exportDatabaseToDownloads()
                                         }
                                         sizeRefreshKey++
                                         Toast.makeText(
                                             applicationContext,
-                                            "Exported $savedName ($chapters chapters)",
+                                            "Exported $savedName",
                                             Toast.LENGTH_LONG
                                         ).show()
                                     } catch (e: Exception) {
@@ -879,15 +851,15 @@ class MainActivity : ComponentActivity() {
                             onImportDatabase = { uri ->
                                 coroutineScope.launch {
                                     try {
-                                        val tmpFile = java.io.File(cacheDir, "import-${System.currentTimeMillis()}.db")
+                                        val tmpFile = java.io.File(cacheDir, "import-${System.currentTimeMillis()}.backup")
                                         withContext(Dispatchers.IO) {
                                             contentResolver.openInputStream(uri)?.use { input ->
                                                 tmpFile.outputStream().use { output -> input.copyTo(output) }
-                                            } ?: throw java.io.IOException("Unable to read selected database file")
+                                            } ?: throw java.io.IOException("Unable to read selected backup file")
                                         }
                                         val result = withContext(Dispatchers.IO) {
                                             try {
-                                                vaultManager.importSQLiteSnapshot(tmpFile)
+                                                vaultManager.importBackupFile(tmpFile)
                                             } finally {
                                                 tmpFile.delete()
                                             }
