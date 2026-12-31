@@ -184,6 +184,10 @@ class VaultManager(
 
     suspend fun exportSQLiteSnapshot(destFile: File): Int = withContext(Dispatchers.IO) {
         mutex.withLock {
+            // Snapshots are complete database backups / LAN transfer payloads, so
+            // every workspace folder must be indexed before exporting — not just
+            // the currently active one. Otherwise unopened workspaces export empty.
+            syncAllWorkspacesLocked()
             val rootName = getRootName().ifBlank { "Kepler-Main" }
             val activeWsId = getActiveWorkspaceLocked()?.id.orEmpty()
             com.esper.android.data.local.KeplerSQLiteBridge.exportToSQLiteFile(
@@ -662,8 +666,7 @@ class VaultManager(
         }
     }
 
-    private suspend fun activeRootLocked(): Node? {
-        val ws = getActiveWorkspaceLocked() ?: return null
+    private fun rootForWorkspaceLocked(ws: WorkspaceEntity): Node? {
         val uriStr = ws.treeUriString ?: return null
 
         // 1. Direct filesystem access (Obsidian mode): allows direct I/O to /storage/emulated/0/...
@@ -704,6 +707,11 @@ class VaultManager(
         }
 
         return null
+    }
+
+    private suspend fun activeRootLocked(): Node? {
+        val ws = getActiveWorkspaceLocked() ?: return null
+        return rootForWorkspaceLocked(ws)
     }
 
     private suspend fun activeRoot(): Node? = withContext(Dispatchers.IO) {
@@ -1213,13 +1221,34 @@ class VaultManager(
             // Prune workspaces whose folders were removed before scanning.
             pruneMissingWorkspacesLocked()
             val ws = getActiveWorkspaceLocked() ?: return@withLock
-            val root = activeRootLocked()
-            if (root == null) {
-                // The active workspace no longer has a readable folder. Drop
-                // stale state and exit cleanly instead of failing the scan.
-                pruneMissingWorkspacesLocked()
-                return@withLock
-            }
+            syncWorkspaceLocked(ws)
+        }
+    }
+
+    private suspend fun syncAllWorkspacesLocked() {
+        syncWorkspacesFromRootLocked()
+        pruneMissingWorkspacesLocked()
+        val all = db.dao().getAllWorkspaces()
+        for (ws in all) {
+            if (ws.treeUriString.isNullOrBlank()) continue
+            try {
+                syncWorkspaceLocked(ws)
+            } catch (_: Exception) {}
+        }
+    }
+
+    suspend fun syncAllWorkspacesToLocalDatabase() = withContext(Dispatchers.IO) {
+        mutex.withLock { syncAllWorkspacesLocked() }
+    }
+
+    private suspend fun syncWorkspaceLocked(ws: WorkspaceEntity) {
+        val root = rootForWorkspaceLocked(ws)
+        if (root == null) {
+            // The workspace no longer has a readable folder. Drop stale state
+            // and exit cleanly instead of failing the scan.
+            pruneMissingWorkspacesLocked()
+            return
+        }
 
             // Keep the entire workspace tree out of the Android gallery.
             if (findChild(root, NO_MEDIA_FILE) == null) {
@@ -1403,7 +1432,6 @@ class VaultManager(
                     db.dao().deleteNotebookCascade(local.id)
                 }
             }
-        }
     }
 
     // ---------------------------------------------------------------- books

@@ -753,14 +753,36 @@ object KeplerSQLiteBridge {
             val mime = meta.removePrefix("data:").substringBefore(';').ifBlank { sniffImageMime(bytes) }
             return bytes to mime
         }
+        // Covers scanned from disk are cached under filesDir/covers and stored in
+        // Room as file:// URIs. Read those bytes so snapshots carry cover_blob.
+        if (trimmed.startsWith("file://", ignoreCase = true)) {
+            val path = try {
+                Uri.parse(trimmed).path
+            } catch (_: Exception) {
+                trimmed.removePrefix("file://")
+            } ?: trimmed.removePrefix("file://")
+            val file = File(path)
+            if (!file.exists() || !file.isFile) return null to null
+            val bytes = try {
+                file.readBytes()
+            } catch (_: Exception) {
+                return null to null
+            }
+            if (bytes.isEmpty()) return null to null
+            return bytes to sniffImageMime(bytes)
+        }
         return null to null
     }
 
-    private fun sniffImageMime(b: ByteArray): String = when {
-        b.size >= 8 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() && b[2] == 'N'.code.toByte() && b[3] == 'G'.code.toByte() -> "image/png"
-        b.size >= 3 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() && b[2] == 0xFF.toByte() -> "image/jpeg"
-        b.size >= 12 && String(b, 8, 4, Charsets.US_ASCII) == "WEBP" -> "image/webp"
-        b.size >= 6 && String(b, 0, 3, Charsets.US_ASCII) == "GIF" -> "image/gif"
-        else -> "image/png"
+    private fun sniffImageMime(b: ByteArray): String {
+        if (b.size >= 8 && b[0] == 0x89.toByte() && b[1] == 'P'.code.toByte() &&
+            b[2] == 'N'.code.toByte() && b[3] == 'G'.code.toByte()
+        ) return "image/png"
+        if (b.size >= 3 && b[0] == 0xFF.toByte() && b[1] == 0xD8.toByte() && b[2] == 0xFF.toByte()) return "image/jpeg"
+        if (b.size >= 12 && String(b, 8, 4, Charsets.US_ASCII) == "WEBP") return "image/webp"
+        if (b.size >= 6 && String(b, 0, 3, Charsets.US_ASCII) == "GIF") return "image/gif"
+        val head = String(b, 0, minOf(b.size, 1024), Charsets.UTF_8).trim().lowercase()
+        if (head.startsWith("<svg") || head.startsWith("<?xml") || head.contains("<svg")) return "image/svg+xml"
+        return "image/png"
     }
 }
