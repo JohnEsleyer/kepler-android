@@ -413,11 +413,13 @@ class MainActivity : ComponentActivity() {
                 val allNotebooks by db.dao().observeAllNotebooks().collectAsState(initial = emptyList())
                 val validWorkspaceIds = remember(workspaces) { workspaces.map { it.id }.toSet() }
 
-                suspend fun rescanCurrentWorkspace() {
+                suspend fun rescanCurrentWorkspace(skipDiskSync: Boolean = false) {
                     rescanMutex.withLock {
                         val resolvedWorkspace = withContext(Dispatchers.IO) {
-                            vaultManager.getActiveWorkspace()
-                            vaultManager.syncWorkspaceToLocalDatabase()
+                            if (!skipDiskSync) {
+                                vaultManager.getActiveWorkspace()
+                                vaultManager.syncWorkspaceToLocalDatabase()
+                            }
                             vaultManager.getActiveWorkspace()
                         }
                         // Only touch Compose state from the main thread.
@@ -1306,7 +1308,7 @@ onCreateSubpage = { subTitle ->
                 LaunchedEffect(syncVersion) {
                     if (syncVersion > 0L) {
                         refreshRootInfo()
-                        rescanCurrentWorkspace()
+                        rescanCurrentWorkspace(skipDiskSync = true)
                     }
                 }
 

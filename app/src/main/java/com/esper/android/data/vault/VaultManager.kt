@@ -431,6 +431,9 @@ class VaultManager(
         val all = db.dao().getAllWorkspaces()
         val activeId = prefs.getString(KEY_ACTIVE_WORKSPACE_ID, null)
         for (ws in all) {
+            // DB-only / SQLite-imported workspaces have no treeUriString;
+            // never prune them during disk scans.
+            if (ws.treeUriString.isNullOrBlank()) continue
             if (!workspaceExistsOnDisk(ws)) {
                 db.dao().deleteWorkspaceCascade(ws.id)
                 if (activeId == ws.id) {
@@ -457,11 +460,8 @@ class VaultManager(
 
         val id = prefs.getString(KEY_ACTIVE_WORKSPACE_ID, null)
         var ws = if (!id.isNullOrBlank()) db.dao().getWorkspaceById(id) else null
-        if (ws != null && ws.treeUriString == null) {
-            ws = null
-        }
         if (ws == null) {
-            val all = db.dao().getAllWorkspaces().filter { !it.treeUriString.isNullOrBlank() }
+            val all = db.dao().getAllWorkspaces()
             ws = all.firstOrNull()
             if (ws != null) {
                 prefs.edit().putString(KEY_ACTIVE_WORKSPACE_ID, ws.id).apply()
