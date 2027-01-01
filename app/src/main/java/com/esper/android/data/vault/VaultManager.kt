@@ -184,10 +184,10 @@ class VaultManager(
 
     suspend fun exportSQLiteSnapshot(destFile: File): Int = withContext(Dispatchers.IO) {
         mutex.withLock {
-            // Snapshots are complete database backups / LAN transfer payloads, so
-            // every workspace folder must be indexed before exporting — not just
-            // the currently active one. Otherwise unopened workspaces export empty.
-            syncAllWorkspacesLocked()
+            // Avoid re-scanning every workspace over slow Android SAF when they
+            // are already indexed in the local Room database. Only scan
+            // workspaces that have not been indexed yet.
+            syncUnindexedWorkspacesLocked()
             val rootName = getRootName().ifBlank { "Kepler-Main" }
             val activeWsId = getActiveWorkspaceLocked()?.id.orEmpty()
             com.esper.android.data.local.KeplerSQLiteBridge.exportToSQLiteFile(
@@ -1267,6 +1267,23 @@ class VaultManager(
         val all = db.dao().getAllWorkspaces()
         for (ws in all) {
             if (ws.treeUriString.isNullOrBlank()) continue
+            try {
+                syncWorkspaceLocked(ws)
+            } catch (_: Exception) {}
+        }
+    }
+
+    private suspend fun syncUnindexedWorkspacesLocked() {
+        val dao = db.dao()
+        val existing = dao.getAllWorkspaces()
+        if (existing.isEmpty()) {
+            syncWorkspacesFromRootLocked()
+            pruneMissingWorkspacesLocked()
+        }
+        val all = dao.getAllWorkspaces()
+        for (ws in all) {
+            if (ws.treeUriString.isNullOrBlank()) continue
+            if (dao.getNotebooksByWorkspace(ws.id).isNotEmpty()) continue
             try {
                 syncWorkspaceLocked(ws)
             } catch (_: Exception) {}

@@ -50,6 +50,7 @@ fun SettingsScreen(
     notebookCount: Int,
     rootName: String = "",
     onUpdateRootName: (String) -> Unit = {},
+    onOpenTransfer: () -> Unit = {},
     onExportDatabase: () -> Unit,
     onImportDatabase: (Uri) -> Unit,
     onImportPackage: (Uri) -> Unit,
@@ -260,6 +261,17 @@ fun SettingsScreen(
 
             // Database section
             SettingsSection(title = "DATABASE") {
+                SettingsRow(
+                    icon = Icons.Default.SwapHoriz,
+                    iconTint = IndigoGlow,
+                    title = "Transfer State over LAN",
+                    subtitle = "Send your local database to another device on the same network",
+                    onClick = onOpenTransfer
+                )
+                HorizontalDivider(
+                    color = BorderSlate.copy(alpha = 0.4f),
+                    modifier = Modifier.padding(start = 60.dp)
+                )
                 SettingsRow(
                     icon = Icons.Default.Download,
                     iconTint = IndigoGlow,

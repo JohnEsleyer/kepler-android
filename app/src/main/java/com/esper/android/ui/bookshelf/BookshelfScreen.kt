@@ -407,17 +407,6 @@ fun BookshelfScreen(
                     )
 
                     NavigationDrawerItem(
-                        icon = { Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = IndigoGlow) },
-                        label = { Text("Transfer State Over LAN", color = TextPrimary) },
-                        selected = false,
-                        onClick = {
-                            coroutineScope.launch { drawerState.close() }
-                            onOpenTransfer()
-                        },
-                        colors = NavigationDrawerItemDefaults.colors(unselectedContainerColor = Color.Transparent)
-                    )
-
-                    NavigationDrawerItem(
                         icon = { Icon(Icons.Default.Settings, contentDescription = null, tint = TextSecondary) },
                         label = { Text("Settings & Archive", color = TextSecondary) },
                         selected = false,

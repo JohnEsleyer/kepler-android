@@ -831,6 +831,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 Toast.makeText(applicationContext, msg, Toast.LENGTH_SHORT).show()
                             },
+                            onOpenTransfer = { isTransferSheetOpen = true },
                             onExportDatabase = {
                                 coroutineScope.launch {
                                     try {
