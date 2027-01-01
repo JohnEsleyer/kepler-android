@@ -295,6 +295,7 @@ object KeplerSQLiteBridge {
         val workspaces = dao.getAllWorkspaces()
         val now = System.currentTimeMillis()
         var chapterCount = 0
+        val exportedBookIds = mutableSetOf<String>()
 
         val outDb = SQLiteDatabase.openOrCreateDatabase(destFile, null)
         try {
@@ -354,6 +355,7 @@ object KeplerSQLiteBridge {
                             put("chapter_default_views_json", nb.chapterDefaultViewsJson.ifBlank { "{}" })
                         }
                         outDb.insertWithOnConflict("books", null, bCv, SQLiteDatabase.CONFLICT_REPLACE)
+                        exportedBookIds.add(nb.id)
 
                         val volumes = try {
                             gson.fromJson(nb.volumesJson, Array<BookVolume>::class.java)?.toList()
@@ -449,6 +451,7 @@ object KeplerSQLiteBridge {
 
                 val exportedTags = pageTagStore?.tags?.value.orEmpty()
                 for (t in exportedTags) {
+                    if (t.bookId !in exportedBookIds) continue
                     val tCv = ContentValues().apply {
                         put("id", t.id)
                         put("book_id", t.bookId)
