@@ -277,17 +277,15 @@ fun WorkspaceScreen(
     fun applyViewportMode(mode: ViewportMode) {
         viewportMode = mode
         val page = activePage
-        if (page != null && page.parentId == null) {
+        if (page != null) {
             onSaveChapterDefaultView(page.id, viewportModeToKey(mode))
         }
     }
 
-    // Apply the saved per-chapter default view when opening a chapter.
+    // Apply the saved per-page default view when opening a chapter or subpage.
     LaunchedEffect(activePage?.id, chapterDefaultViews) {
         val page = activePage ?: return@LaunchedEffect
-        if (page.parentId == null) {
-            viewportMode = keyToViewportMode(chapterDefaultViews[page.id]) ?: ViewportMode.SPLIT
-        }
+        viewportMode = keyToViewportMode(chapterDefaultViews[page.id]) ?: ViewportMode.SPLIT
     }
 
     fun guardNavigation(action: () -> Unit) {
